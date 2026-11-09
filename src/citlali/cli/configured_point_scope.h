@@ -15,12 +15,19 @@ inline bool configured_point_scope(const YAML::Node &n, int obs, int sub, int sc
       n["subobservation"] && n["subobservation"].as<int>() == sub &&
       n["scan"] && n["scan"].as<int>() == scan;
 }
-inline bool configured_science_request(const YAML::Node &n) {
+inline bool configured_bracket_request(const YAML::Node &n) {
   return n["development_reference"] &&
-      n["development_reference"].as<std::string>() == "configurable-science-compact-v1";
+      n["development_reference"].as<std::string>() == "configurable-science-bracket-m0-v1";
+}
+inline constexpr const char *bracket_schema = "citlali-science-bracket-m0-v1";
+inline constexpr const char *bracket_migration = "replace-legacy-science-controls-bracket-m0-v1";
+inline bool configured_science_request(const YAML::Node &n) {
+  return configured_bracket_request(n) || (n["development_reference"] &&
+      n["development_reference"].as<std::string>() == "configurable-science-compact-v1");
 }
 inline bool configured_science_scope(const YAML::Node &n, int obs, int sub, int scan) {
-  return configured_science_request(n) && obs == 152389 && sub == 0 && scan == 2 &&
+  const bool admitted = configured_bracket_request(n) ? (obs == 152390 || obs == 152392) : obs == 152389;
+  return configured_science_request(n) && admitted && sub == 0 && scan == 2 &&
       n["mode"] && n["mode"].as<std::string>() == "SCIENCE" &&
       n["observation"] && n["observation"].as<int>() == obs &&
       n["subobservation"] && n["subobservation"].as<int>() == sub &&

@@ -249,3 +249,57 @@ def test_science_entry_and_overlay_are_packaged():
     assert {'configured_map_frames', 'configured_science_cli', 'configured_science_products'} <= set(RUNTIME_MODULES)
     assert Path('data/configured_science_compact_v1.yaml') in DATA_FILES
     assert cli.default_config('science')['successor']['schema'] == SCIENCE_SCHEMA
+
+@pytest.fixture
+def bracket_config(science_config):
+    from configured_point_config import BRACKET_SCHEMA, BRACKET_MIGRATION
+    config = science_config
+    profile = config['successor']
+    profile.update(schema=BRACKET_SCHEMA, migration=BRACKET_MIGRATION)
+    profile['feedback']['enabled'] = False
+    profile['map']['target_grid'] = dict(rows=409, columns=455, center_ra_rad=3.26, center_dec_rad=.77)
+    acquisition = config['inputs'][0]
+    acquisition['meta']['name'] = '152390_0_2'
+    acquisition['cal_items'][1]['pointing_offsets'] = [
+        dict(axes_name='az', value_arcsec=[-8., -10.]),
+        dict(axes_name='alt', value_arcsec=[1., -.4]),
+        dict(modified_julian_date=[61090.27, 61090.29]),
+    ]
+    return config
+
+
+@pytest.mark.parametrize('obs', [152390, 152392])
+def test_bracket_m0_keeps_actual_epochs_and_grid(bracket_config, tmp_path, obs):
+    bracket_config['inputs'][0]['meta']['name'] = f'{obs}_0_2'
+    request = load_request(bracket_config, tmp_path)
+    assert not request.feedback_enabled and not request.fit_diagnostics
+    assert request.effective_config['coadd'] == {'enabled': False}
+    assert request.effective_config['successor']['map'] == bracket_config['successor']['map']
+    assert request.effective_config['inputs'][0]['cal_items'][1] == bracket_config['inputs'][0]['cal_items'][1]
+
+
+@pytest.mark.parametrize('defect', ['compact-acquisition', 'feedback', 'coadd', 'undated',
+                                     'sentinel', 'reversed', 'constant', 'even', 'huge', 'center'])
+def test_bracket_m0_rejects_incompatible_requests(bracket_config, tmp_path, defect):
+    config = bracket_config
+    profile = config['successor']
+    offsets = config['inputs'][0]['cal_items'][1]['pointing_offsets']
+    grid = profile['map']['target_grid']
+    if defect == 'compact-acquisition':
+        config['inputs'][0]['meta']['name'] = '152389_0_2'
+    elif defect == 'feedback':
+        profile['feedback']['enabled'] = True
+    elif defect == 'coadd':
+        config['coadd']['enabled'] = True
+    elif defect == 'undated':
+        offsets.pop()
+    elif defect in ('reversed', 'sentinel'):
+        offsets[-1]['modified_julian_date'] = [61090., 61089.] if defect == 'reversed' else [0., 0.]
+    elif defect == 'constant':
+        offsets[0]['value_arcsec'] = offsets[1]['value_arcsec'] = [0.]
+    elif defect in ('even', 'huge'):
+        grid['rows'] = 408 if defect == 'even' else 200003
+    else:
+        grid['center_dec_rad'] = 2.
+    with pytest.raises(ValueError):
+        load_request(config, tmp_path)

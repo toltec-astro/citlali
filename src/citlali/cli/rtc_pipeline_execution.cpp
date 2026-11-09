@@ -578,6 +578,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         "successor.source_protection_selection_required: no observation-specific treatment selected");
     const auto protection_authority=cfg["source_protection_authority"].as<std::string>();
     if (oof) require(protection_authority==citlali::cli::detail::oof_no_mask_authority,"OOF requires explicit cold-M0 no-spatial-mask authority");
+    else if (citlali::cli::detail::configured_bracket_request(cfg))
+        require(configured && protection_authority=="bracket-science-m0-inherited-no-mask-v1",
+                "bracket SCIENCE requires the inherited RTC no-mask treatment");
     else if (obs == 152390 || (development && (reference || configured || obs == 152389 || obs == 152430))) caller::require_no_mask_scope(parent->scope(),protection_authority,reference,configured);
     else require(census && protection_authority == "rtc-census-source-membership-unavailable",
                  "repeat source membership must remain unavailable");
@@ -589,7 +592,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           .bounded_repeat_census = census && obs==152392,
           .bounded_point_map = development && (reference || configured || oof || obs==152389 || obs==152430),
           .configured_digest = (reference || configured || oof)?cfg["telescope"]["sha256"].as<std::string>():"",
-          .bounded_oof = oof});
+          .bounded_oof = oof,
+          .bracket_science = citlali::cli::detail::configured_bracket_request(cfg)});
       const auto motion_identity = (reference || configured || oof) ? AstScanMotionIdentityBinding{std::uint64_t(obs)*10000+1,std::uint64_t(obs)*10000+2,std::uint64_t(obs)*10000+3,std::uint64_t(obs)*10000+4} : census && obs==152392
           ? AstScanMotionIdentityBinding{1523920001,1523920002,1523920003,1523920004}
           : obs==152430 ? AstScanMotionIdentityBinding{1524300001,1524300002,1524300003,1524300004}
@@ -1538,7 +1542,8 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     const auto effective=admission.read_yaml(cfg["path"].as<std::string>(),cfg["sha256"].as<std::string>()).second;
     const auto profile=effective["successor"];
     require(configured && terminal==citlali::cli::DevelopmentTerminal::cal && point_cal->producer_networks().empty() &&
-            profile["schema"].as<std::string>()==(science?"citlali-science-compact-v1":"citlali-point-v2") &&
+            profile["schema"].as<std::string>()==(citlali::cli::detail::configured_bracket_request(request) ?
+                citlali::cli::detail::bracket_schema : science?"citlali-science-compact-v1":"citlali-point-v2") &&
             !profile["products"]["retain_intermediates"].as<bool>() &&
             !profile["weight_comparison"].as<bool>(false) && effective["runtime"]["n_threads"].as<unsigned>()==workers,
             "POINT memory handoff requires ordinary weighted CAL without retained intermediates");
@@ -1591,7 +1596,8 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
       .bounded_repeat_census = false,
       .bounded_point_map = reference || configured || oof || scope.observation==152389 || scope.observation==152430,
       .configured_digest = (reference || configured || oof)?cfg["telescope"]["sha256"].as<std::string>():"",
-      .bounded_oof = oof});
+      .bounded_oof = oof,
+          .bracket_science = citlali::cli::detail::configured_bracket_request(cfg)});
   auto motion=build_ast_scan_motion_product(telescope.source,(reference || configured || oof) ? AstScanMotionIdentityBinding{std::uint64_t(scope.observation)*10000+1,std::uint64_t(scope.observation)*10000+2,std::uint64_t(scope.observation)*10000+3,std::uint64_t(scope.observation)*10000+4} : scope.observation==152430
       ? AstScanMotionIdentityBinding{1524300001,1524300002,1524300003,1524300004} : scope.observation==152389
       ? AstScanMotionIdentityBinding{1523890001,1523890002,1523890003,1523890004} : ast_identity_binding);
@@ -1691,6 +1697,23 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   YAML::Node record;record["schema"]="citlali-observation-networks-result-v1";
   record["source_revision"]=std::string(CITLALI_GIT_REVISION);
   record["observation"]=scope.observation;record["subobservation"]=scope.subobservation;record["scan"]=scope.scan;
+  if(citlali::cli::detail::configured_bracket_request(request)) {
+    auto astrometry=record["bracket_astrometry"];
+    astrometry["model"]=common.cal.offset_identity;
+    astrometry["telescope"]=cfg["telescope"];
+    const auto &support=common.cal.offsets->support_times_unix_sec();
+    Eigen::Vector2d times(common.processing.grid[0],common.processing.grid[common.processing.grid.size()-1]);
+    const auto endpoints=common.cal.offsets->evaluate_at(support);
+    const auto applied=common.cal.offsets->evaluate_at(times);
+    for(int i=0;i<2;++i) {
+      astrometry["support_unix_sec"].push_back(support[i]);
+      astrometry["processing_bounds_unix_sec"].push_back(times[i]);
+      for(const char *axis:{"az","alt"}) {
+        astrometry["endpoint_arcsec"][axis].push_back(endpoints.at(axis)[i]);
+        astrometry["at_processing_bounds_arcsec"][axis].push_back(applied.at(axis)[i]);
+      }
+    }
+  }
   record["requested_network_workers"]=workers;record["observed_Eigen_threads"]=Eigen::nbThreads();
   record["started_network_workers"]=work_report.started_workers;
   if(configured) {

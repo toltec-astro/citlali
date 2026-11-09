@@ -102,9 +102,12 @@ TelescopeInput load_telescope(
     const pipeline::NativeObservationScope &scope,
     const TelescopeBindingProfile &profile) {
     const auto &[bounded_repeat_census, bounded_point_map,
-                 configured_digest, bounded_oof] = profile;
+                 configured_digest, bounded_oof, bracket_science] = profile;
     const bool configured_point = !configured_digest.empty();
     require(!configured_point || (bounded_point_map && !bounded_repeat_census),"configured telescope requires POINT route");
+    require(!bracket_science || (configured_point && !bounded_oof &&
+            (scope.observation == 152390 || scope.observation == 152392)),
+            "bracket SCIENCE telescope scope differs");
     // One explicitly selected repeat for the offline common-mode census.
     // Existing acceptance callers retain every original artifact guard.
     require(!bounded_repeat_census ||
@@ -163,7 +166,13 @@ TelescopeInput load_telescope(
     const auto time_variable =
         file.getVar(std::string{pipeline::ast_scan_motion_time_field});
     if(configured_point) {
-        require(bounded_oof ? metadata.dcs_observation_goal=="Oof" && metadata.dcs_observation_program=="Lissajous" : metadata.dcs_observation_goal=="Pointing" || metadata.dcs_observation_program=="Pointing", "configured reference acquisition mode differs");
+        const auto &goal = metadata.dcs_observation_goal;
+        const auto &program = metadata.dcs_observation_program;
+        if (bracket_science || bounded_oof)
+            require(goal == (bracket_science ? "Science" : "Oof") && program == "Lissajous",
+                    "configured Lissajous acquisition mode differs");
+        else
+            require(goal == "Pointing" || program == "Pointing", "configured reference acquisition mode differs");
         require(!time_variable.isNull() && time_variable.getDimCount()==1 && time_variable.getDim(0).getSize()>1,"configured telescope time cardinality");
         expected_records=time_variable.getDim(0).getSize();
     }

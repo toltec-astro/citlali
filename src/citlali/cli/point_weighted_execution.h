@@ -375,7 +375,14 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     }
     const fs::path config_path=request["effective_config"]["path"].as<std::string>();
     const auto [config_sha,config]=ledger.read_yaml(config_path,request["effective_config"]["sha256"].as<std::string>());
-    const auto cfg=config["successor"];require(cfg["schema"].as<std::string>()==(science?"citlali-science-compact-v1":"citlali-point-v2") && cfg["migration"].as<std::string>()==(science?"replace-legacy-science-controls-compact-v1":"replace-legacy-point-controls-v2") &&
+    const auto cfg=config["successor"];
+    const auto schema=cfg["schema"].as<std::string>();
+    const bool bracket=science && schema==citlali::cli::detail::bracket_schema;
+    require(!bracket || (!cfg["feedback"]["enabled"].as<bool>() && cfg["map"]["target_grid"]),
+            "bracket SCIENCE requires M0 and a common target grid");
+    require((bracket || schema==(science?"citlali-science-compact-v1":"citlali-point-v2")) &&
+        cfg["migration"].as<std::string>()==(bracket ? citlali::cli::detail::bracket_migration :
+            science?"replace-legacy-science-controls-compact-v1":"replace-legacy-point-controls-v2") &&
         config["runtime"]["reduction_type"].as<std::string>()==(science?"science":"pointing") &&
         cfg["map"]["frame"].as<std::string>()==citlali::cli::detail::configured_frame_name(science) &&
         cfg["cleaning"]["method"].as<std::string>()=="noise-weighted-observed-als-v1","weighted POINT requires explicit configured profile");
@@ -394,6 +401,10 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     cal.prepare_or_recheck(request,config_sha,science);
     if(!reused)cal.set_first_request_sha(request_sha);
     const auto &networks=cal.networks();
+    if(science)
+        require(networks.front().saved.observation_identity=="obs:"+config["inputs"][0]["meta"]["name"].as<std::string>() &&
+                (networks.front().saved.observation_identity!="obs:152389_0_2")==bracket,
+                "SCIENCE network and effective profile differ");
     const auto &optical=cal.optical();
     performance["cal_preparation"]=reused?"verified-reuse":"fresh";
     performance["cal_channel_transport"]=cal.uses_channel_memory()?"observation-memory":"saved-files";
@@ -495,13 +506,17 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 const auto x=networks[i].coordinates(t,2*d),y=networks[i].coordinates(t,2*d+1);if(std::isfinite(x)&&std::isfinite(y)){ex=std::max(ex,std::abs(x));ey=std::max(ey,std::abs(y));}
             }
         }
-        const auto wcs=science ? AstRtcTanGrid::centered(networks.front().center_ra,networks.front().center_dec,pixel,ex,ey) : AstRtcTanGrid::source_offset(pixel,ex,ey);mapmaking::ForwardMapGrid grid{wcs.rows,wcs.columns,"CAL-health-independent-grid:"+config_sha+":"+weighted_arrays[array]};
+        auto wcs=science ? AstRtcTanGrid::centered(networks.front().center_ra,networks.front().center_dec,pixel,ex,ey) : AstRtcTanGrid::source_offset(pixel,ex,ey);
+        if(bracket)
+            wcs=citlali::cli::detail::configured_bracket_grid(cfg["map"]["target_grid"],wcs);
+        mapmaking::ForwardMapGrid grid{wcs.rows,wcs.columns,"CAL-health-independent-grid:"+config_sha+":"+weighted_arrays[array]};
         std::optional<FruitOffsetModel> model;if(cycle)model.emplace(point_read_model(request["models"][weighted_arrays[array]],ledger,array,3600*wcs.cdelt2_deg,networks.front().saved.observation_identity,health_sha,cycle,weighting,wcs,science));
         std::vector<double> values;std::vector<mapmaking::ForwardMapMember> members;std::size_t contributors=0;
         YAML::Node plan;plan["schema"]=(science?"citlali-weighted-science-map-plan-v1":"citlali-weighted-point-map-plan-v1");plan["request_sha256"]=request_sha;plan["cycle_index"]=cycle;
         plan["frozen_health_identity"]="sha256:"+health_sha;plan["array"]=weighted_arrays[array];plan["observation"]=networks.front().saved.observation_identity;
         if(comparison)plan["weighting_control"]=control;
         plan["target_grid_policy"]="all science-supported original CAL coordinates, frozen before optical and noise exclusions";
+        if(bracket)plan["target_grid_policy"]="explicit common centered SCIENCE grid; admitted samples must fit";
         std::optional<FruitOffsetModel> injected;
         std::vector<FruitOffsetModel> reference_models;
         std::vector<std::vector<double>> reference_values;
@@ -611,7 +626,9 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     const auto slot=segment.slots[t];const auto decision=admission.at(t,d,s.cal_causes[d][slot]);if(!decision.pass())continue;
                     const auto weight=g->value(decision.coefficient_qc,t,d);require(weight.has_value(),"POINT admitted coefficient absent");
                     const auto [x,y]=wcs.continuous_pixel(n.coordinates(slot,2*d),n.coordinates(slot,2*d+1));
-                    if(const auto p=mapmaking::containing_pixel(grid,x,y)) {members.push_back({values.size(),*p,*weight});values.push_back(q->values()(t,d));
+                    const auto p=mapmaking::containing_pixel(grid,x,y);
+                    require(!bracket || p.has_value(),"bracket SCIENCE contributing sample outside requested grid");
+                    if(p) {members.push_back({values.size(),*p,*weight});values.push_back(q->values()(t,d));
                         if(comparison || injected)mapped_support(t,d)=1;
                         for(std::size_t k=0;k<reference_models.size();++k) {
                             const auto projected=reference_models[k].at(3600*n.coordinates(slot,2*d),3600*n.coordinates(slot,2*d+1));

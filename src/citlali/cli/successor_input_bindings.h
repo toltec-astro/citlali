@@ -80,6 +80,7 @@ struct TelescopeBindingProfile {
     bool bounded_point_map = false;
     std::string configured_digest;
     bool bounded_oof = false;
+    bool bracket_science = false;
 };
 
 TelescopeInput load_telescope(

@@ -24,7 +24,7 @@ import time
 
 import yaml
 
-from configured_point_config import load_request
+from configured_point_config import BRACKET_SCHEMA, load_request
 from configured_point_runtime import data_root
 from configured_point_parallel import PointArrayExecutor, THREAD_LIMITS
 from configured_point_session import PointObservationSession, native_command
@@ -149,6 +149,8 @@ def native_call(
         if "execution" in receipt:
             record["execution"] = receipt["execution"]
             record["execution_receipt"] = bind(observation_path)
+            if "bracket_astrometry" in receipt:
+                record["bracket_astrometry"] = receipt["bracket_astrometry"]
             if session is not None and session.start_at_cal:
                 record["point_handoff"] = (
                     [row["point_handoff"] for row in receipt["networks"]] if code == 0 else []
@@ -431,6 +433,10 @@ def _execute(config_path, native, launch_dir, lifetime, mode="pointing"):
             record["scientific_scope"] = (
                 "single-observation compact-source SCIENCE in FK5/J2000 TAN; "
                 "explicit feedback outcome; no coadd, POINT consumer or flux-calibration qualification"
+            )
+        if science and request.effective_config["successor"]["schema"] == BRACKET_SCHEMA:
+            record["scientific_scope"] = (
+                "NGC4449 individual bracket-corrected M0 alignment in FK5/J2000 TAN"
             )
         write_json(reduction / "RUN.json", record)
         print(f"{label} complete: {published}", flush=True)

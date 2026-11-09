@@ -23,6 +23,9 @@ SCHEMA_V2 = "citlali-point-v2"
 MIGRATION_V2 = "replace-legacy-point-controls-v2"
 SCIENCE_SCHEMA = "citlali-science-compact-v1"
 SCIENCE_MIGRATION = "replace-legacy-science-controls-compact-v1"
+BRACKET_SCHEMA = "citlali-science-bracket-m0-v1"
+BRACKET_MIGRATION = "replace-legacy-science-controls-bracket-m0-v1"
+BRACKET_OBSERVATIONS = (152390, 152392)
 SCIENCE_FRAME = "J2000-radec-gnomonic-tangent"
 WEIGHTED_CLEANING = "noise-weighted-observed-als-v1"
 RTC_PROFILE = "existing-array-lowpass-v1"
@@ -160,7 +163,7 @@ def _timing(config):
             raise ValueError(f"interface_sync_offset is missing the supplied network {name}")
 
 
-def _calibration(config):
+def _calibration(config, *, bracket=False):
     """Adapt the known constant-offset sentinel, without changing calibration."""
     items = config["inputs"][0]["cal_items"]
     supported = {"array_prop_table", "astrometry", "photometry", "flxscale_correction"}
@@ -231,6 +234,19 @@ def _calibration(config):
         raise ValueError(f"{path} requires equal az and alt value counts")
     if len(epoch_entries) > 1:
         raise ValueError(f"{path}.modified_julian_date is duplicated")
+    if bracket and (
+        len(axes["az"]) != 2
+        or not epoch_entries
+        or not isinstance(epoch_entries[0][1], list)
+        or len(epoch_entries[0][1]) != 2
+        or any(
+            type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+            for v in epoch_entries[0][1]
+        )
+    ):
+        raise ValueError(
+            "bracket SCIENCE requires two signed offsets per axis and two actual MJD epochs"
+        )
     if not epoch_entries:
         # OG: two values without actual epochs span the realized common
         # observation grid. The native boundary must supply those exact bounds.
@@ -293,13 +309,16 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
         required=("schema", "migration", "cleaning", "rtc", "map", "feedback"),
     )
     schema = successor["schema"]
-    if type(schema) is not str or schema not in (SCHEMA, SCHEMA_V2, SCIENCE_SCHEMA):
+    if type(schema) is not str or schema not in (SCHEMA, SCHEMA_V2, SCIENCE_SCHEMA, BRACKET_SCHEMA):
         raise ValueError(
-            f"successor.schema supports {SCHEMA!r}, {SCHEMA_V2!r} or {SCIENCE_SCHEMA!r}"
+            f"successor.schema supports {SCHEMA!r}, {SCHEMA_V2!r} or SCIENCE profiles {SCIENCE_SCHEMA!r}, {BRACKET_SCHEMA!r}"
         )
-    science = schema == SCIENCE_SCHEMA
-    weighted = schema in (SCHEMA_V2, SCIENCE_SCHEMA)
+    bracket = schema == BRACKET_SCHEMA
+    science = bracket or schema == SCIENCE_SCHEMA
+    weighted = science or schema == SCHEMA_V2
     migration = SCIENCE_MIGRATION if science else MIGRATION_V2 if weighted else MIGRATION
+    if bracket:
+        migration = BRACKET_MIGRATION
     mode = "science" if science else "pointing"
     frame = SCIENCE_FRAME if science else "delta-source-AltAz"
     _enum(successor["migration"], migration, "successor.migration")
@@ -359,7 +378,13 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
     mapping = _mapping(
         successor["map"],
         "successor.map",
-        ("method", "frame", "pixel_size_arcsec", "coverage_cut"),
+        (
+            "method",
+            "frame",
+            "pixel_size_arcsec",
+            "coverage_cut",
+            *(("target_grid",) if bracket else ()),
+        ),
         ("method", "frame", "pixel_size_arcsec", "coverage_cut"),
     )
     _enum(mapping["method"], "containing-pixel", "successor.map.method")
@@ -371,6 +396,23 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
         strict_minimum=True,
     )
     coverage = _number(mapping["coverage_cut"], "successor.map.coverage_cut", minimum=0, maximum=1)
+    grid = {}
+    if bracket:
+        fields = ("rows", "columns", "center_ra_rad", "center_dec_rad")
+        grid = _mapping(mapping.get("target_grid"), "successor.map.target_grid", fields, fields)
+        for axis in ("rows", "columns"):
+            size = _integer(grid[axis], "target_grid." + axis, maximum=200001)
+            if size % 2 != 1:
+                raise ValueError("target_grid dimensions must be odd for a centered pixel")
+        if grid["rows"] * grid["columns"] > 100000000:
+            raise ValueError("target_grid exceeds the native MAP capacity")
+        _number(grid["center_ra_rad"], "target_grid.center_ra_rad", minimum=0, maximum=2 * math.pi)
+        _number(
+            grid["center_dec_rad"],
+            "target_grid.center_dec_rad",
+            minimum=-math.pi / 2,
+            maximum=math.pi / 2,
+        )
     if weighted:
         response = _mapping(
             successor.get("detector_response", {}),
@@ -427,14 +469,20 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
     output_dir = _path(runtime["output_dir"], "runtime.output_dir", launch_dir)
     effective = deepcopy(config)
     _inputs(effective, launch_dir)
-    if science and effective["inputs"][0]["meta"]["name"] != "152389_0_2":
+    if bracket and (
+        feedback_enabled
+        or effective["inputs"][0]["meta"]["name"]
+        not in {f"{obs}_0_2" for obs in BRACKET_OBSERVATIONS}
+    ):
+        raise ValueError("bracket SCIENCE admits only M0 of 152390_0_2 and 152392_0_2")
+    if science and not bracket and effective["inputs"][0]["meta"]["name"] != "152389_0_2":
         raise ValueError("SCIENCE compact pilot currently admits only acquisition 152389_0_2")
     if science and _bool(
         _mapping(config.get("coadd", {}), "coadd").get("enabled", False), "coadd.enabled"
     ):
         raise ValueError("single-observation SCIENCE does not support coaddition")
     _timing(effective)
-    calibration_dispositions = _calibration(effective)
+    calibration_dispositions = _calibration(effective, bracket=bracket)
     kids = _mapping(effective.get("kids"), "kids", required=("fitter", "solver"))
     fitter = _mapping(kids["fitter"], "kids.fitter", required=("modelspec",))
     _enum(fitter["modelspec"], "gainlintrend", "kids.fitter.modelspec")
@@ -474,6 +522,12 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
             pointing="no pointing table, assessment or telescope correction",
             source="compact-source 152389 pilot; inherited source-offset health/noise protection; no extended-field qualification",
             post_processing="existing compact-source POINT-EXPECTED/BASE feedback in celestial tangent axes; no final POINT diagnostic or consumer",
+        )
+    if bracket:
+        replacements.update(
+            source="NGC4449 M0 alignment; inherited 35/42.5/50 arcsec AltAz health and noise exclusions",
+            pointing="apply TolTECA's time-tagged azimuth/elevation offsets in AST",
+            post_processing="M0 only; no feedback source selection or fit",
         )
     dispositions = tuple(
         dict(
@@ -553,6 +607,8 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
         feedback=dict(enabled=feedback_enabled),
         products=dict(fits=True, fit_diagnostics=fit_diagnostics, retain_intermediates=retain),
     )
+    if bracket:
+        effective_successor["map"]["target_grid"] = dict(grid)
     effective["successor"] = effective_successor
     if weighted:
         if weight_comparison:
@@ -579,6 +635,12 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
                 "Corrected-frame feedback and weighting require owner-run all-array validation; no production qualification is inferred.",
             ],
         )
+        if bracket:
+            effective["successor_effective"].update(
+                schema="citlali-science-bracket-m0-effective-semantics-v1",
+                source_selection="disabled for bracket M0 alignment",
+                feedback_budget="zero feedback applications",
+            )
         if weight_comparison:
             effective["successor_effective"]["weight_comparison"] = (
                 "paired inverse-noise and equal-control cleaning/map coefficients; shared CAL and health; "

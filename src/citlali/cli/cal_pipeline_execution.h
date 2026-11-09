@@ -55,6 +55,26 @@ CalObservationInput prepare_cal_observation(const YAML::Node &cfg,const NativeOb
         for(const auto &cal:input["cal_items"])if(cal["type"].as<std::string>()=="astrometry") {selected=YAML::Clone(cal);++matches;}
     }
     require(matches==1,"AST pointing requires one exact observation's astrometry item");
+    if (citlali::cli::detail::configured_bracket_request(cfg)) {
+        const auto profile = effective["successor"];
+        require(profile["schema"].as<std::string>() == citlali::cli::detail::bracket_schema &&
+                !profile["feedback"]["enabled"].as<bool>() && !effective["coadd"]["enabled"].as<bool>(),
+                "bracket SCIENCE requires individual M0 execution");
+        const auto grid = profile["map"]["target_grid"];
+        require(grid["center_ra_rad"].as<double>() == ra0 && grid["center_dec_rad"].as<double>() == dec0,
+                "requested TAN grid center differs from the acquisition tangent center");
+        const auto entries = selected["pointing_offsets"];
+        require(entries.size() == 3, "bracket SCIENCE requires azimuth, elevation and MJD epochs");
+        for (const auto &entry : entries) {
+            if (const auto epochs = entry["modified_julian_date"]) {
+                require(epochs.size() == 2 && epochs[0].as<double>() > 0 &&
+                        epochs[1].as<double>() > epochs[0].as<double>(),
+                        "bracket SCIENCE requires two increasing actual MJD epochs");
+            } else {
+                require(entry["value_arcsec"].size() == 2, "bracket SCIENCE requires two offsets per axis");
+            }
+        }
+    }
     auto offsets=std::make_shared<const NativePointingOffsetModel>(
         saved_cal ? citlali::cli::detail::read_saved_cal_pointing_offsets(
             selected["pointing_offsets"],data.at("TelTime"),*saved_cal) :

@@ -20,6 +20,7 @@ import netCDF4
 import numpy as np
 import yaml
 
+from configured_point_config import BRACKET_OBSERVATIONS, BRACKET_SCHEMA, SCIENCE_SCHEMA
 from configured_point_types import FileBinding, InputBinding, PointingMetadata, PreparedPoint
 
 
@@ -280,10 +281,16 @@ def prepare(
         effective.get("runtime", {}).get("reduction_type") in ("pointing", "science"),
         "one POINT or compact SCIENCE reduction required",
     )
+    schema = effective.get("successor", {}).get("schema")
+    bracket = science and schema == BRACKET_SCHEMA
+    reference = DEVELOPMENT_REFERENCE
     if science:
+        reference = (
+            "configurable-science-bracket-m0-v1" if bracket else "configurable-science-compact-v1"
+        )
         _require(
-            effective.get("successor", {}).get("schema") == "citlali-science-compact-v1",
-            "SCIENCE requires its explicit compact-source profile",
+            schema in (SCIENCE_SCHEMA, BRACKET_SCHEMA),
+            "SCIENCE requires an explicit acquisition profile",
         )
     acquisitions = effective.get("inputs", [])
     _require(isinstance(acquisitions, list) and len(acquisitions) == 1, "one acquisition required")
@@ -295,7 +302,10 @@ def prepare(
         )
     obs, sub, scan = int(match[1]), 0, 2
     _require(obs > 0, "positive observation number required")
-    _require(not science or obs == 152389, "SCIENCE pilot requires 152389")
+    _require(
+        not science or obs in (BRACKET_OBSERVATIONS if bracket else (152389,)),
+        "SCIENCE acquisition differs from profile",
+    )
     scope = (obs, sub, scan)
     _require(acquisition["meta"]["name"] == f"{obs}_0_2", "noncanonical acquisition name")
     data = acquisition.get("data_items", [])
@@ -351,11 +361,14 @@ def prepare(
             == scope,
             "telescope acquisition identity differs",
         )
-        _require(
-            _text(nc, "Header.Dcs.ObsGoal") == "Pointing"
-            or _text(nc, "Header.Dcs.ObsPgm") == "Pointing",
-            "telescope is not a POINT acquisition",
-        )
+        goal, program = _text(nc, "Header.Dcs.ObsGoal"), _text(nc, "Header.Dcs.ObsPgm")
+        if bracket:
+            _require(
+                (goal, program) == ("Science", "Lissajous"),
+                "bracket SCIENCE requires Science/Lissajous",
+            )
+        else:
+            _require("Pointing" in (goal, program), "telescope is not a POINT acquisition")
         pointing_metadata = _pointing_metadata(nc, obs, calibration, telescope)
     for name, path in interfaces.items():
         if name == "hwpr":
@@ -479,9 +492,7 @@ def prepare(
         path = out / f"network{row['network']}-input.json"
         request = dict(
             schema="rtc-multidetector-experiment-v1",
-            development_reference="configurable-science-compact-v1"
-            if science
-            else DEVELOPMENT_REFERENCE,
+            development_reference=reference,
             mode="SCIENCE" if science else "POINT",
             observation=obs,
             subobservation=sub,
@@ -497,11 +508,17 @@ def prepare(
             terminal_request="rtc-only",
             prepare_output_grid=True,
             speed_support_comparison="both",
-            source_protection_authority=NO_MASK_AUTHORITY,
+            source_protection_authority="bracket-science-m0-inherited-no-mask-v1"
+            if bracket
+            else NO_MASK_AUTHORITY,
             reassessment_selection=dict(
                 intent="retain-development-candidate",
-                authority="owner-configurable-POINT-2026-10-28",
-                purpose="configured local POINT forward execution",
+                authority="bracket-science-m0-inherited-rtc-v1"
+                if bracket
+                else "owner-configurable-POINT-2026-10-28",
+                purpose="bracket-corrected SCIENCE M0 alignment"
+                if bracket
+                else "configured local POINT forward execution",
                 positive_rationale="explicit current acquisition; existing native treatment; no feedback or spatial mask",
             ),
             decision_apply=dict(
@@ -526,9 +543,7 @@ def prepare(
         observation_request,
         dict(
             schema="citlali-observation-networks-v1",
-            development_reference="configurable-science-compact-v1"
-            if science
-            else DEVELOPMENT_REFERENCE,
+            development_reference=reference,
             mode="SCIENCE" if science else "POINT",
             observation=obs,
             subobservation=sub,

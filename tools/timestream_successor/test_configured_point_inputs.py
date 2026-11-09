@@ -47,7 +47,7 @@ def text(nc, name, value):
     nc.createVariable(name, "S1", (dimension,))[:] = np.asarray(list(value), dtype="S1")
 
 
-def fixture(tmp_path, networks=(0, 7, 11)):
+def fixture(tmp_path, networks=(0, 7, 11), *, goal="Pointing", program="Lissajous"):
     launch = tmp_path / "project" / "reduced"
     launch.mkdir(parents=True)
     rawdir, kmpdir, caldir = [launch.parent / name for name in ("raw", "kmp", "cal")]
@@ -57,8 +57,8 @@ def fixture(tmp_path, networks=(0, 7, 11)):
     with netCDF4.Dataset(telescope, "w") as nc:
         for key, value in zip(("ObsNum", "SubObsNum", "ScanNum"), (OBS, 0, 2)):
             scalar(nc, "Header.Dcs." + key, value)
-        text(nc, "Header.Dcs.ObsGoal", "Pointing")
-        text(nc, "Header.Dcs.ObsPgm", "Lissajous")
+        text(nc, "Header.Dcs.ObsGoal", goal)
+        text(nc, "Header.Dcs.ObsPgm", program)
     apt, sources, data = [], [], [dict(filepath="recomputed.nc", meta=dict(interface="lmt"))]
     profiles = {}
     for nw in networks:
@@ -320,3 +320,24 @@ def test_nonzero_applied_pointing_offsets_are_carried_without_undoing_them(tmp_p
     config['inputs'][0]['cal_items'][-1]['pointing_offsets'][0]['value_arcsec'] = [2., 3.]
     result = run(config, launch, profiles)
     assert result['pointing_metadata']['applied_pointing_offsets']['az'] == [2., 3.]
+
+@pytest.mark.parametrize('obs', [152390, 152392])
+@pytest.mark.parametrize('goal,program', [('Science', 'Lissajous'), ('Pointing', 'Lissajous'), ('Science', 'Map')])
+def test_bracket_science_requires_on_sky_science_acquisition(tmp_path, monkeypatch, obs, goal, program):
+    import sys
+    from configured_point_config import BRACKET_SCHEMA
+    monkeypatch.setattr(sys.modules[__name__], 'OBS', obs)
+    config, launch, profiles = fixture(tmp_path, goal=goal, program=program)
+    config['runtime']['reduction_type'] = 'science'
+    config['successor'] = {'schema': BRACKET_SCHEMA}
+    if (goal, program) != ('Science', 'Lissajous'):
+        with pytest.raises(ValueError, match='Science/Lissajous'):
+            run(config, launch, profiles)
+        return
+    result = run(config, launch, profiles)
+    request = json.loads(result['observation_request'].read_text())
+    assert request['development_reference'] == 'configurable-science-bracket-m0-v1'
+    for row in request['networks']:
+        native = json.loads(Path(row['input']['path']).read_text())
+        assert native['development_reference'] == request['development_reference']
+        assert native['mode'] == 'SCIENCE'

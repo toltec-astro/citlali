@@ -37,7 +37,7 @@ FRAME = dict(
 GRID_KEYS = tuple(FRAME) + ("CRPIX1", "CRPIX2", "CRVAL1", "CRVAL2", "CDELT1", "CDELT2", "NOMBFWHM")
 
 
-def _inspect_map(root, observation, array, *, celestial=False):
+def _inspect_map(root, observation, array, *, celestial=False, include_shape=False):
     """Check the native publication, without replaying expensive upstream data."""
     path = root / "map.fits"
     bundle_path = root / "bundle.yaml"
@@ -200,6 +200,8 @@ def _inspect_map(root, observation, array, *, celestial=False):
             np.issubdtype(hits.dtype, np.integer) and (hits >= 0).all(), "invalid MAP hit counts"
         )
     if celestial:
+        if include_shape:
+            extra["shape"] = list(shape)
         extra["WCS"] = {key: header[key] for key in keys if key != "NOMBFWHM"}
     return dict(
         source=path,

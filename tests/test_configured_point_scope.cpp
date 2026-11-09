@@ -105,3 +105,35 @@ TEST(ConfiguredScienceBudget, OneNodeCeilingDoesNotBroadenPointDefault) {
     EXPECT_GE(science.execution.workers,1u);
     EXPECT_LE(science.execution.workers,32u);
 }
+
+TEST(ConfiguredScienceScope, BracketM0AdmitsOnlyTheTwoScienceScans) {
+    auto n=YAML::Load("{development_reference: configurable-science-bracket-m0-v1, mode: SCIENCE, observation: 152390, subobservation: 0, scan: 2}");
+    for (int obs : {152390,152392}) {
+        n["observation"]=obs;
+        EXPECT_TRUE(configured_map_scope(n,obs,0,2));
+        EXPECT_FALSE(configured_point_scope(n,obs,0,2));
+        EXPECT_EQ(saved_map_observation_identity(n,obs,0,0),"obs:"+std::to_string(obs)+"_0_2");
+        EXPECT_FALSE(configured_map_scope(n,obs,0,1));
+    }
+    for (int obs : {152389,152391,152393}) {
+        n["observation"]=obs;
+        EXPECT_FALSE(configured_map_scope(n,obs,0,2));
+    }
+    n["observation"]=152392;
+    n["mode"]="POINT";
+    EXPECT_FALSE(configured_map_scope(n,152392,0,2));
+}
+TEST(ConfiguredScienceFrame, BracketFootprintUsesOriginalCelestialLattice) {
+    const auto auto_grid=citlali::pipeline::AstRtcTanGrid::centered(3.26,.77,2.,.1,.1);
+    auto shape=YAML::Load("{rows: 409, columns: 455}");
+    const auto fixed=configured_bracket_grid(shape,auto_grid);
+    EXPECT_DOUBLE_EQ(fixed.crval1_deg,auto_grid.crval1_deg);
+    EXPECT_DOUBLE_EQ(fixed.crval2_deg,auto_grid.crval2_deg);
+    EXPECT_EQ(fixed.rows,409u);
+    EXPECT_EQ(fixed.columns,455u);
+    const auto [x,y]=fixed.continuous_pixel(-2./3600.,2./3600.);
+    EXPECT_DOUBLE_EQ(x,229.);
+    EXPECT_DOUBLE_EQ(y,206.);
+    shape["rows"]=408;
+    EXPECT_THROW(configured_bracket_grid(shape,auto_grid),std::invalid_argument);
+}
