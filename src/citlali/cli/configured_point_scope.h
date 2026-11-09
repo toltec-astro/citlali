@@ -1,6 +1,7 @@
 #pragma once
 #include <yaml-cpp/yaml.h>
 #include <string>
+#include <stdexcept>
 
 // Application-boundary scope, not a scientific acceptance decision.
 namespace citlali::cli::detail {
@@ -18,6 +19,10 @@ inline bool configured_point_scope(const YAML::Node &n, int obs, int sub, int sc
 inline bool configured_bracket_request(const YAML::Node &n) {
   return n["development_reference"] &&
       n["development_reference"].as<std::string>() == "configurable-science-bracket-m0-v1";
+}
+inline void require_bracket_cal_route(const YAML::Node &n, bool cal_handoff) {
+  if (configured_bracket_request(n) && !cal_handoff)
+    throw std::invalid_argument("bracket SCIENCE requires CAL handoff to the weighted celestial M0 route");
 }
 inline constexpr const char *bracket_schema = "citlali-science-bracket-m0-v1";
 inline constexpr const char *bracket_migration = "replace-legacy-science-controls-bracket-m0-v1";

@@ -108,6 +108,8 @@ TEST(ConfiguredScienceBudget, OneNodeCeilingDoesNotBroadenPointDefault) {
 
 TEST(ConfiguredScienceScope, BracketM0AdmitsOnlyTheTwoScienceScans) {
     auto n=YAML::Load("{development_reference: configurable-science-bracket-m0-v1, mode: SCIENCE, observation: 152390, subobservation: 0, scan: 2}");
+    EXPECT_NO_THROW(require_bracket_cal_route(n,true));
+    EXPECT_THROW(require_bracket_cal_route(n,false),std::invalid_argument);
     for (int obs : {152390,152392}) {
         n["observation"]=obs;
         EXPECT_TRUE(configured_map_scope(n,obs,0,2));

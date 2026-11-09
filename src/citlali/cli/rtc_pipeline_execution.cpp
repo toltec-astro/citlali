@@ -182,6 +182,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       config_sha=std::move(parsed.first);local_request=std::move(parsed.second);
     }
     const auto &cfg=setup_request ? *setup_request : local_request;
+    citlali::cli::detail::require_bracket_cal_route(cfg, development && endpoint==DevelopmentTerminal::cal);
     const auto checked_config_sha=[&] {
       require(citlali::utils::sha256_file(input_path)==config_sha,"successor.network_request_changed_during_execution");
       return config_sha;
@@ -1508,6 +1509,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   const bool oof=citlali::cli::detail::oof_scope(request,request["observation"].as<int>(),request["subobservation"].as<int>(),request["scan"].as<int>());
   require(!citlali::cli::detail::oof_request(request) || oof,"OOF observation identity outside bounded scan-1 scope");
   const bool science=citlali::cli::detail::configured_science_request(request);
+  citlali::cli::detail::require_bracket_cal_route(request,terminal==citlali::cli::DevelopmentTerminal::cal);
   require(workers>=1 && workers<=(science?32u:12u),"successor.network_worker_budget_outside_profile");
   require(request["schema"].as<std::string>()=="citlali-observation-networks-v1" &&
           (oof || ((reference || configured || request["observation"].as<int>()==152390 || request["observation"].as<int>()==152389 || request["observation"].as<int>()==152430) && request["subobservation"].as<int>()==0 &&

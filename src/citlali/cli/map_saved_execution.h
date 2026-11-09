@@ -73,6 +73,7 @@ SavedMapNetwork load_saved_map_network(const YAML::Node &request,MapFileLedger &
     const fs::path input_path=request["input"]["path"].as<std::string>();
     auto [input_sha,network_request]=ledger.read_yaml(input_path,request["input"]["sha256"].as<std::string>());
     out.input=std::move(network_request);
+    citlali::cli::detail::require_bracket_cal_route(out.input,cal_only);
     const auto apply_path=out.root/"donor-continuity"/"apply-receipt.yaml";
     YAML::Node final;
     std::string apply_sha;

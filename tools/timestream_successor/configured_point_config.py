@@ -525,6 +525,7 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
         )
     if bracket:
         replacements.update(
+            timestream="existing RTC filters and disturbance policy, no RTC spatial mask; one CAL/APT parent and frozen optical selection; one noise-weighted cleaning pass",
             source="NGC4449 M0 alignment; inherited 35/42.5/50 arcsec AltAz health and noise exclusions",
             pointing="apply TolTECA's time-tagged azimuth/elevation offsets in AST",
             post_processing="M0 only; no feedback source selection or fit",

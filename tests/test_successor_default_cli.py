@@ -37,6 +37,13 @@ class SuccessorDefaultCli(unittest.TestCase):
         self.assertIn("Timestream Successor", result.stdout + result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_bracket_m0_rejects_unweighted_native_ptc_before_ingress(self):
+        for schema in ("rtc-multidetector-experiment-v1", "citlali-observation-networks-v1"):
+            request = self.request(dict(schema=schema, development_reference="configurable-science-bracket-m0-v1",
+                                        mode="SCIENCE", observation=152392, subobservation=0, scan=2))
+            request["terminal"] = "ptc"
+            self.rejected(self.invoke(request), "bracket SCIENCE requires CAL handoff")
+
     def test_dump_config_describes_default_successor_and_actual_stop(self):
         result = subprocess.run([CLI, "--dump_config"], text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)

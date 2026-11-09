@@ -361,14 +361,17 @@ def prepare(
             == scope,
             "telescope acquisition identity differs",
         )
-        goal, program = _text(nc, "Header.Dcs.ObsGoal"), _text(nc, "Header.Dcs.ObsPgm")
+        goal = _text(nc, "Header.Dcs.ObsGoal")
         if bracket:
             _require(
-                (goal, program) == ("Science", "Lissajous"),
+                goal == "Science" and _text(nc, "Header.Dcs.ObsPgm") == "Lissajous",
                 "bracket SCIENCE requires Science/Lissajous",
             )
         else:
-            _require("Pointing" in (goal, program), "telescope is not a POINT acquisition")
+            _require(
+                goal == "Pointing" or _text(nc, "Header.Dcs.ObsPgm") == "Pointing",
+                "telescope is not a POINT acquisition",
+            )
         pointing_metadata = _pointing_metadata(nc, obs, calibration, telescope)
     for name, path in interfaces.items():
         if name == "hwpr":
