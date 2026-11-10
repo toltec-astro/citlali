@@ -138,7 +138,7 @@ TEST(rtc_event_assessment, tied_peers_keep_first_and_edge_delay_respects_both_ma
     in.x(501, 0) = 10;
     for (std::size_t row = 540; row < in.times.size(); ++row) in.x(row, 0) += 1000;
     for (std::size_t row = 560; row < in.times.size(); ++row) in.x(row, 0) += 2000;
-    const auto invalid = NativeReadoutCoordinateState::measured(true, false, true, false);
+    const auto invalid = NativeReadoutCoordinateState::measured(true, false, true, true);
     in.xs[3 * 560] = invalid;
     for (int peer : {1, 2}) {
         in.x.col(peer) = in.x.col(0);
