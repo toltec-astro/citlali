@@ -1780,7 +1780,8 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   record["exit_code"]=exit;
   write_yaml(output_layout.root()/"observation-receipt.yaml",record);trace.mark("observation_receipt_written");
   std::cout<<"Native observation result: exit_code="<<exit
-           <<" started_workers="<<work_report.started_workers<<" networks="<<ids.size()
+           <<" started_workers="<<(configured?rtc_work.team_workers:work_report.started_workers)
+           <<" started_network_workers="<<work_report.started_workers<<" networks="<<ids.size()
            <<" receipt="<<std::quoted((output_layout.root()/"observation-receipt.yaml").string())<<'\n';
   return exit;
 }
