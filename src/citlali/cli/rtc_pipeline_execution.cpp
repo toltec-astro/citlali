@@ -158,7 +158,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     const citlali::cli::NativeRtcOutputLayout::NetworkPaths *prepared_output=nullptr,
     const citlali::cli::NativePtcSetup *prepared_ptc=nullptr,
     const std::string &expected_input_sha256={},const YAML::Node *setup_request=nullptr,
-    citlali::cli::detail::PointCalNetwork *point_cal=nullptr) {
+    citlali::cli::detail::PointCalNetwork *point_cal=nullptr,
+    citlali::pipeline::RtcWorkerTeam *worker_team=nullptr) {
   using citlali::cli::RtcInvocation;using citlali::cli::DevelopmentTerminal;
   const bool development = invocation == RtcInvocation::development_default;
   std::array<std::string,4> arguments{"citlali",input_path.string(),output_path.string(),
@@ -689,7 +690,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
                        peer_good[d] && tune.valid[channels[d]]});
     auto peer=RtcEventPeerPopulation::admit(spikes,
         "exact-projected-APT-population:flag=flag2=0:Tune-valid:"+apt_identity,std::move(peers));
-    auto event_evidence=measure(learn_seconds,[&]{return learn_rtc_event_assessment(spikes,peer,2);});
+    RtcPeerExecution peer_execution{worker_team};
+    auto event_evidence=measure(learn_seconds,[&]{return learn_rtc_event_assessment(spikes,peer,2,&peer_execution);});
+    performance.detector_peer_work(peer_execution.detector_jobs,peer_execution.peak_active_detectors);
     auto events=measure(consider_seconds,[&]{return RtcEventAssessmentDecision::consider(event_evidence,val,3);});
     auto amplitude=measure(consider_seconds,[&]{return RtcJumpAmplitudeDecision::consider(events,val,4);});
     auto short_evidence=measure(learn_seconds,[&]{return RtcJumpConsistencyEvidence::learn(amplitude,5);});
@@ -1556,7 +1559,8 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   const auto effective_workers=configured?budget.execution.workers:workers;
   const citlali::cli::NativeRtcOutputLayout output_layout(output,ids,true,false,terminal);
   std::cout<<"Native observation setup: requested_workers="<<workers
-           <<" effective_workers="<<std::min<std::size_t>(effective_workers,ids.size())
+           <<" effective_workers="<<effective_workers
+           <<" network_worker_limit="<<std::min<std::size_t>(effective_workers,ids.size())
            <<" terminal="<<citlali::cli::native_terminal_name(terminal)
            <<" output="<<std::quoted(output_layout.root().string())<<'\n';
   // Set once before concurrent work. No worker mutates library-wide controls.
@@ -1672,17 +1676,19 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   }
   const double preparation=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
   std::vector<int> codes(ids.size(),-1);std::vector<double> seconds(ids.size());
-  auto execute_network=[&](std::size_t i) {
+  auto execute_network=[&](std::size_t i, RtcWorkerTeam *team) {
     const auto start=std::chrono::steady_clock::now();
     codes[i]=execute_successor_network(inputs[i],output_layout.network(i).root,
         citlali::cli::RtcInvocation::development_default,{},terminal,ptc,&common,
         &output_layout.network(i),ptc_config?&ptc_setups[i]:nullptr,input_digests[i],&configs[i],
-        point_cal?&point_cal->producer_networks().at(ids[i]):nullptr);
+        point_cal?&point_cal->producer_networks().at(ids[i]):nullptr,team);
     seconds[i]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
   };
   citlali::utils::ParallelWorkReport work_report;
   if(configured) {
-    work_report=citlali::utils::parallel_for(ids.size(),budget.execution,execute_network);
+    work_report=RtcWorkerTeam::run_networks(ids.size(),budget.execution,[&](std::size_t i, RtcWorkerTeam &team) {
+        execute_network(i,&team);
+    });
   } else {
     // Preserve the established other-mode scheduling boundary.
     std::vector<std::jthread> threads;
@@ -1690,7 +1696,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
 #ifdef _OPENMP
       omp_set_num_threads(1);
 #endif
-      for(std::size_t i=w;i<ids.size();i+=workers)execute_network(i);
+      for(std::size_t i=w;i<ids.size();i+=workers)execute_network(i,nullptr);
     });
     for(auto &thread:threads)thread.join();
     work_report={ids.size(),static_cast<unsigned>(threads.size()),0};
@@ -1731,7 +1737,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   record["requested_internal_threads"]=1;
   record["numerical_backend_observation"]="Eigen reports its setting; other backend counts not asserted";
   record["shared_preparation_count"]=1;record["shared_preparation_seconds"]=preparation;
-  record["assignment"]=configured?"bounded indexed network jobs; ordered receipts":"sorted-network round-robin by worker index";
+  record["assignment"]=configured?"shared workers for networks and RTC detector peer comparisons; ordered receipts":"sorted-network round-robin by worker index";
   record["shared_state"]="read-only APT, native clocks, processing-slot grid, TEL trajectory, AST motion, CAL headers; per-network numerical ownership";
   record["NetCDF_IO"]="serialized; numerical work concurrent; no shared open handles";
   record["timing_scope"]="per-network wall intervals overlap; process CPU and memory reported only as aggregate";

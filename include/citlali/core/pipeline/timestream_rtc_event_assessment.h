@@ -1,6 +1,7 @@
 #pragma once
 
 #include <citlali/core/pipeline/timestream_rtc_event_background.h>
+#include <citlali/core/pipeline/rtc_worker_team.h>
 #include <map>
 #include <tuple>
 
@@ -367,8 +368,15 @@ inline void peers(const RtcSpikeEvidence &spikes, const RtcEventPeerPopulation &
 } // namespace rtc_event_assessment_detail
 
 class RtcEventAssessmentEvidence;
+// Optional observation-scoped execution and measurements, separate from scientific evidence.
+struct RtcPeerExecution {
+    RtcWorkerTeam *team = nullptr;
+    std::size_t detector_jobs = 0;
+    unsigned peak_active_detectors = 0;
+};
 std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessment(
-    std::shared_ptr<const RtcSpikeEvidence>,std::shared_ptr<const RtcEventPeerPopulation>,std::uint64_t);
+    std::shared_ptr<const RtcSpikeEvidence>,std::shared_ptr<const RtcEventPeerPopulation>,std::uint64_t,
+    RtcPeerExecution * = nullptr);
 
 class RtcEventAssessmentEvidence {
 public:
@@ -381,7 +389,8 @@ public:
 private:
     RtcEventAssessmentEvidence() = default;
     friend std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessment(
-        std::shared_ptr<const RtcSpikeEvidence>,std::shared_ptr<const RtcEventPeerPopulation>,std::uint64_t);
+        std::shared_ptr<const RtcSpikeEvidence>,std::shared_ptr<const RtcEventPeerPopulation>,std::uint64_t,
+        RtcPeerExecution *);
     std::shared_ptr<const RtcSpikeEvidence> spikes_;
     std::shared_ptr<const RtcEventPeerPopulation> population_;
     std::vector<RtcAssessedEvent> events_;
@@ -391,7 +400,8 @@ private:
 };
 
 inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessment(
-    std::shared_ptr<const RtcSpikeEvidence> spikes,std::shared_ptr<const RtcEventPeerPopulation> population,std::uint64_t attempt) {
+    std::shared_ptr<const RtcSpikeEvidence> spikes,std::shared_ptr<const RtcEventPeerPopulation> population,std::uint64_t attempt,
+    RtcPeerExecution *execution) {
     using namespace rtc_event_assessment_detail;
     if(!spikes || !population || population->spike_handle().get()!=spikes.get() || attempt==0)
         throw std::invalid_argument("RTC assessment requires exact evidence/population handles and attempt");
@@ -429,10 +439,17 @@ inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessm
             if(b.coordinates[c].available() && b.coordinates[c].admitted_differences>0) h.edge_fraction[c]=static_cast<double>(h.edges[c])/b.coordinates[c].admitted_differences;
         }
     }
-    std::vector<PeerTargetSample> target_window;
-    for(auto &[key,list]:indices) {
+    // Start the longest candidate lists first. Each job owns one detector's
+    // scratch and its original candidate slots in the pre-sized output.
+    std::vector<decltype(indices)::value_type *> detectors;
+    for (auto &entry : indices) detectors.push_back(&entry);
+    std::stable_sort(detectors.begin(), detectors.end(), [](const auto *a, const auto *b) {
+        return a->second.size() > b->second.size();
+    });
+    auto assess_peers = [&](std::size_t i) {
+        auto &[key, list] = *detectors[i];
+        std::vector<PeerTargetSample> target_window;
         std::sort(list.begin(),list.end(),[&](auto a,auto b){const auto &x=spikes->candidates()[a],&y=spikes->candidates()[b];return std::tie(x.earlier_row,x.later_row,x.coordinate,a)<std::tie(y.earlier_row,y.later_row,y.coordinate,b);});
-        const auto &axis=spikes->input_handle()->network(key.first).occurrence_axis();
         // Every original candidate gets context centered on its own edge.
         // x/r candidates at the identical edge share the same calculation.
         TimestreamNativeRow previous_row=-1;
@@ -446,6 +463,22 @@ inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessm
             }
             e->candidate_peers_[candidate]=previous_context;
         }
+    };
+    unsigned peak = 0;
+    if (execution && execution->team) {
+        peak = execution->team->run_detectors(detectors.size(), assess_peers);
+    } else {
+        for (std::size_t i = 0; i < detectors.size(); ++i) assess_peers(i);
+        peak = detectors.empty() ? 0 : 1;
+    }
+    if (execution) {
+        execution->detector_jobs = detectors.size();
+        execution->peak_active_detectors = peak;
+    }
+
+    // Event membership and downstream group IDs follow native detector order.
+    for (const auto &[key, list] : indices) {
+        const auto &axis=spikes->input_handle()->network(key.first).occurrence_axis();
         std::size_t cursor=0;
         while(cursor<list.size()) {
             RtcAssessedEvent out;out.network=key.first;out.detector=key.second;out.seed=list[cursor];

@@ -31,6 +31,10 @@ public:
 #endif
         out_<<"}\n";out_.flush();require(bool(out_),"performance evidence output failed");
     }
+    void detector_peer_work(std::size_t jobs,unsigned peak) {
+        out_ << "{\"detector_peer_jobs\":" << jobs << ",\"peak_active_detectors\":" << peak << "}\n";
+        out_.flush();require(bool(out_),"RTC detector worker evidence output failed");
+    }
     void array(const char *category,std::size_t count,std::size_t element_bytes,std::size_t allocations) {
         out_<<"{\"array\":\""<<category<<"\",\"elements\":"<<count<<",\"element_bytes\":"<<element_bytes
             <<",\"payload_bytes\":"<<count*element_bytes<<",\"payload_allocations\":"

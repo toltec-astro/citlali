@@ -1,6 +1,9 @@
 #include <citlali/core/pipeline/timestream_rtc_event_assessment.h>
 #include "timestream_successor_identity_test_support.h"
 #include <gtest/gtest.h>
+#include <bit>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -239,6 +242,76 @@ TEST(rtc_event_assessment, each_original_candidate_has_its_own_peer_context) {
     Input in;in.spike();in.spike(800);Fixture f(in);const auto e=f.learn();
     EXPECT_EQ(e->candidate_peer_context().size(),f.spikes->candidates().size());
     for(const auto &p:e->candidate_peer_context()) {EXPECT_EQ(p[0].eligible_peers,2U);EXPECT_GT(p[0].strongest_shared_samples,100U);}
+}
+TEST(rtc_event_assessment, shared_workers_preserve_candidate_slots_and_event_order) {
+    Input in;
+    for (std::size_t d = 0; d < 3; ++d) in.spike(470 + 40 * d, d);
+    Fixture f(in);
+    const auto serial = f.learn();
+    ASSERT_FALSE(serial->events().empty());
+    std::shared_ptr<const RtcEventAssessmentEvidence> parallel;
+    RtcWorkerTeam::run_networks(1, {3}, [&](std::size_t, RtcWorkerTeam &team) {
+        RtcPeerExecution execution{&team};
+        parallel = learn_rtc_event_assessment(f.spikes, f.population, 12, &execution);
+        EXPECT_EQ(execution.detector_jobs, 3U);
+    });
+    ASSERT_EQ(serial->events().size(), parallel->events().size());
+    for (std::size_t i = 0; i < serial->events().size(); ++i) {
+        const auto &a = serial->events()[i], &b = parallel->events()[i];
+        EXPECT_EQ(a.detector, b.detector);
+        EXPECT_EQ(a.seed, b.seed);
+        EXPECT_EQ(a.candidates, b.candidates);
+    }
+    ASSERT_EQ(serial->candidate_peer_context().size(), parallel->candidate_peer_context().size());
+    auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+    for (std::size_t i = 0; i < serial->candidate_peer_context().size(); ++i) {
+        for (std::size_t c = 0; c < 2; ++c) {
+            const auto &a = serial->candidate_peer_context()[i][c];
+            const auto &b = parallel->candidate_peer_context()[i][c];
+            EXPECT_EQ(a.eligible_peers, b.eligible_peers);
+            EXPECT_EQ(a.usable_peers, b.usable_peers);
+            EXPECT_EQ(a.strongest_peer, b.strongest_peer);
+            EXPECT_EQ(a.strongest_shared_samples, b.strongest_shared_samples);
+            EXPECT_EQ(bits(a.strongest_level_correlation), bits(b.strongest_level_correlation));
+            EXPECT_EQ(bits(a.strongest_difference_correlation), bits(b.strongest_difference_correlation));
+            EXPECT_EQ(bits(a.strongest_edge_delay_seconds), bits(b.strongest_edge_delay_seconds));
+        }
+    }
+}
+TEST(rtc_event_assessment, two_networks_share_three_workers_and_finish_every_detector) {
+    std::mutex mutex;
+    std::condition_variable arrived;
+    int active = 0, peak = 0;
+    std::array<std::array<int, 9>, 2> visits{};
+    const auto networks = RtcWorkerTeam::run_networks(2, {3}, [&](std::size_t n, RtcWorkerTeam &team) {
+        team.run_detectors(visits[n].size(), [&](std::size_t d) {
+            std::unique_lock lock(mutex);
+            ++visits[n][d];
+            peak = std::max(peak, ++active);
+            arrived.notify_all();
+            arrived.wait_for(lock, std::chrono::seconds(5), [&] { return peak >= 3; });
+            --active;
+        });
+    });
+    EXPECT_EQ(networks.peak_active_jobs, 2U);
+    EXPECT_EQ(peak, 3);
+    for (const auto &network : visits) for (int count : network) EXPECT_EQ(count, 1);
+}
+TEST(rtc_event_assessment, worker_exceptions_join_and_propagate_by_index) {
+    std::array<std::atomic<unsigned>, 2> finished{};
+    try {
+        RtcWorkerTeam::run_networks(2, {4}, [&](std::size_t n, RtcWorkerTeam &team) {
+            team.run_detectors(6, [&](std::size_t d) {
+                ++finished[n];
+                if (d == 1 || d == 3) throw std::runtime_error(std::to_string(n) + "/" + std::to_string(d));
+            });
+        });
+        FAIL() << "missing detector failure";
+    } catch (const std::runtime_error &e) {
+        EXPECT_STREQ(e.what(), "0/1");
+    }
+    EXPECT_EQ(finished[0].load(), 6U);
+    EXPECT_EQ(finished[1].load(), 6U);
 }
 TEST(rtc_event_assessment, edge_without_departure_from_cubic_band_is_not_a_recovered_excursion) {
     Input in;
