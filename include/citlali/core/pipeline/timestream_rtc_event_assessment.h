@@ -290,32 +290,78 @@ struct Correlation {
     void add(double x,double y) {++n;const double dx=x-ax,dy=y-ay;ax+=dx/n;ay+=dy/n;xx+=dx*(x-ax);yy+=dy*(y-ay);xy+=dx*(y-ay);}
     double value() const {return n>=2 && xx>0 && yy>0 ? xy/std::sqrt(xx*yy) : NAN;}
 };
-inline void peers(const RtcSpikeEvidence &spikes,const RtcEventPeerPopulation &population,RtcAssessedEvent &e,RtcEventRange run) {
-    const auto &net=spikes.input_handle()->network(e.network);const auto &axis=net.occurrence_axis();
-    const auto &seed=spikes.candidates()[e.seed];const double center=std::midpoint(time(axis,seed.earlier_row),time(axis,seed.later_row));
-    const auto first=lower(axis,run,center-2),last=lower(axis,run,center+2);
-    for(std::size_t c=0;c<2;++c) {
-        auto &out=e.peers[c];
-        for(std::uint32_t d=0;d<net.detectors().size();++d) {
-            if(d==e.detector || !population.eligible(e.network,d)) continue;
-            ++out.eligible_peers;Correlation levels,diffs; bool previous=false;
-            double px=0,py=0,max_delta=-1,edge_time=NAN;bool nonfinite=false;
-            for(auto row=first;row<last;++row) {
-                if(!net.state(coord(c),row,d).valid() || !net.state(coord(c),row,e.detector).valid()) {previous=false;continue;}
-                const double x=net.value(coord(c),row,e.detector),y=net.value(coord(c),row,d);
-                if(!std::isfinite(x) || !std::isfinite(y)) {nonfinite=true;break;}
-                levels.add(x,y);
-                if(previous) {diffs.add(x-px,y-py);if(std::abs(y-py)>max_delta) {max_delta=std::abs(y-py);edge_time=std::midpoint(time(axis,row-1),time(axis,row))-center;}}
-                previous=true;px=x;py=y;
+struct PeerTargetSample {
+    TimestreamNativeRow row;
+    double value;
+};
+
+inline void peers(const RtcSpikeEvidence &spikes, const RtcEventPeerPopulation &population,
+                  RtcAssessedEvent &event, RtcEventRange run, std::vector<PeerTargetSample> &target) {
+    const auto &net = spikes.input_handle()->network(event.network);
+    const auto &axis = net.occurrence_axis();
+    const auto &seed = spikes.candidates()[event.seed];
+    const double center = std::midpoint(time(axis, seed.earlier_row), time(axis, seed.later_row));
+    const auto first = lower(axis, run, center - 2), last = lower(axis, run, center + 2);
+
+    for (std::size_t c = 0; c < event.peers.size(); ++c) {
+        const auto coordinate = coord(c);
+        auto &out = event.peers[c];
+        target.clear();
+        target.reserve(static_cast<std::size_t>(last - first));
+        for (auto row = first; row < last; ++row) {
+            if (net.state(coordinate, row, event.detector).valid())
+                target.push_back({row, net.value(coordinate, row, event.detector)});
+        }
+
+        // Rank by absolute level correlation. Ties retain the first eligible peer.
+        for (std::uint32_t d = 0; d < net.detectors().size(); ++d) {
+            if (d == event.detector || !population.eligible(event.network, d)) continue;
+            ++out.eligible_peers;
+            Correlation levels;
+            bool nonfinite = false;
+            for (const auto &[row, x] : target) {
+                if (!net.state(coordinate, row, d).valid()) continue;
+                const double y = net.value(coordinate, row, d);
+                if (!std::isfinite(x) || !std::isfinite(y)) {
+                    nonfinite = true;
+                    break;
+                }
+                levels.add(x, y);
             }
-            const double correlation=levels.value();
-            if(nonfinite || !std::isfinite(correlation)) continue;
+            const double correlation = levels.value();
+            if (nonfinite || !std::isfinite(correlation)) continue;
             ++out.usable_peers;
-            if(!std::isfinite(out.strongest_level_correlation) || std::abs(correlation)>std::abs(out.strongest_level_correlation)) {
-                out.strongest_peer=d;out.strongest_shared_samples=levels.n;out.strongest_level_correlation=correlation;
-                out.strongest_difference_correlation=diffs.value();out.strongest_edge_delay_seconds=edge_time;
+            if (out.usable_peers == 1 || std::abs(correlation) > std::abs(out.strongest_level_correlation)) {
+                out.strongest_peer = d;
+                out.strongest_shared_samples = levels.n;
+                out.strongest_level_correlation = correlation;
             }
         }
+        if (out.usable_peers == 0) continue;
+
+        // Only the winner supplies difference and delay evidence. Its shared
+        // samples are finite; native row adjacency enforces gaps in either mask.
+        Correlation differences;
+        TimestreamNativeRow previous_row = -1, peak_row = -1;
+        double previous_x = 0, previous_y = 0, peak_delta = -1;
+        for (const auto &[row, x] : target) {
+            if (!net.state(coordinate, row, out.strongest_peer).valid()) continue;
+            const double y = net.value(coordinate, row, out.strongest_peer);
+            if (previous_row >= 0 && previous_row == row - 1) {
+                const double dy = y - previous_y;
+                differences.add(x - previous_x, dy);
+                if (std::abs(dy) > peak_delta) {
+                    peak_delta = std::abs(dy);
+                    peak_row = row;
+                }
+            }
+            previous_row = row;
+            previous_x = x;
+            previous_y = y;
+        }
+        out.strongest_difference_correlation = differences.value();
+        if (peak_row >= 0)
+            out.strongest_edge_delay_seconds = std::midpoint(time(axis, peak_row - 1), time(axis, peak_row)) - center;
     }
 }
 } // namespace rtc_event_assessment_detail
@@ -383,6 +429,7 @@ inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessm
             if(b.coordinates[c].available() && b.coordinates[c].admitted_differences>0) h.edge_fraction[c]=static_cast<double>(h.edges[c])/b.coordinates[c].admitted_differences;
         }
     }
+    std::vector<PeerTargetSample> target_window;
     for(auto &[key,list]:indices) {
         std::sort(list.begin(),list.end(),[&](auto a,auto b){const auto &x=spikes->candidates()[a],&y=spikes->candidates()[b];return std::tie(x.earlier_row,x.later_row,x.coordinate,a)<std::tie(y.earlier_row,y.later_row,y.coordinate,b);});
         const auto &axis=spikes->input_handle()->network(key.first).occurrence_axis();
@@ -394,7 +441,7 @@ inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessm
             const auto &s=spikes->candidates()[candidate];
             if(s.earlier_row!=previous_row) {
                 RtcAssessedEvent item;item.network=key.first;item.detector=key.second;item.seed=candidate;
-                peers(*spikes,*population,item,find_run(key.first,s.earlier_row));
+                peers(*spikes,*population,item,find_run(key.first,s.earlier_row),target_window);
                 previous_context=item.peers;previous_row=s.earlier_row;
             }
             e->candidate_peers_[candidate]=previous_context;

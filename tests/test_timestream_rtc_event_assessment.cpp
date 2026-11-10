@@ -129,6 +129,36 @@ TEST(rtc_event_assessment, peer_context_excludes_self_and_preserves_sample_pairi
     EXPECT_EQ(p.eligible_peers,2U);EXPECT_NE(p.strongest_peer,0U);
     EXPECT_GT(p.strongest_level_correlation,.99);EXPECT_NEAR(p.strongest_edge_delay_seconds,0,1e-9);
 }
+TEST(rtc_event_assessment, tied_peers_keep_first_and_edge_delay_respects_both_masks) {
+    Input in;
+    // The two largest level changes lie across invalid rows. The two largest
+    // adjacent changes are tied at the rising and falling edges of this pulse.
+    in.x(499, 0) = 10;
+    in.x(500, 0) = 50;
+    in.x(501, 0) = 10;
+    for (std::size_t row = 540; row < in.times.size(); ++row) in.x(row, 0) += 1000;
+    for (std::size_t row = 560; row < in.times.size(); ++row) in.x(row, 0) += 2000;
+    const auto invalid = NativeReadoutCoordinateState::measured(true, false, true, false);
+    in.xs[3 * 560] = invalid;
+    for (int peer : {1, 2}) {
+        in.x.col(peer) = in.x.col(0);
+        in.xs[3 * 540 + peer] = invalid;
+    }
+    Fixture f(in);
+    const auto assessment = f.learn();
+    const auto candidates = f.spikes->candidates();
+    const auto seed = std::find_if(candidates.begin(), candidates.end(), [&](const auto &s) {
+        return f.spikes->blocks()[s.noise_block_index].detector_index == 0 &&
+               s.coordinate == NativeReadoutCoordinate::x && s.later_row == 600;
+    });
+    ASSERT_NE(seed, candidates.end());
+    const auto &p = assessment->candidate_peer_context().at(seed - candidates.begin())[0];
+    EXPECT_EQ(p.eligible_peers, 2U);
+    EXPECT_EQ(p.usable_peers, 2U);
+    EXPECT_EQ(p.strongest_peer, 1U);
+    EXPECT_NEAR(p.strongest_difference_correlation, 1.0, 1e-12);
+    EXPECT_DOUBLE_EQ(p.strongest_edge_delay_seconds, 0.0);
+}
 TEST(rtc_event_assessment, exact_parent_and_snapshot_are_required) {
     Input in;in.spike();Fixture f(in),other(in);
     EXPECT_THROW(learn_rtc_event_assessment(f.spikes,other.population,1),std::invalid_argument);
