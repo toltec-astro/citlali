@@ -293,9 +293,30 @@ TEST(rtc_event_assessment, two_networks_share_three_workers_and_finish_every_det
             --active;
         });
     });
-    EXPECT_EQ(networks.peak_active_jobs, 2U);
+    EXPECT_EQ(networks.networks.peak_active_jobs, 2U);
+    EXPECT_EQ(networks.networks.started_workers, 2U);
+    EXPECT_EQ(networks.team_workers, 3U);
+    EXPECT_EQ(networks.peak_active_jobs, 3U);
     EXPECT_EQ(peak, 3);
     for (const auto &network : visits) for (int count : network) EXPECT_EQ(count, 1);
+}
+TEST(rtc_event_assessment, single_network_accounts_separately_for_its_detector_helpers) {
+    std::mutex mutex;
+    std::condition_variable ready;
+    unsigned entered = 0;
+    const auto report = RtcWorkerTeam::run_networks(1, {4}, [&](std::size_t, RtcWorkerTeam &team) {
+        const auto peak = team.run_detectors(4, [&](std::size_t) {
+            std::unique_lock lock(mutex);
+            ++entered;
+            ready.notify_all();
+            ready.wait_for(lock, std::chrono::seconds(5), [&] { return entered == 4; });
+        });
+        EXPECT_EQ(peak, 4U);
+    });
+    EXPECT_EQ(report.networks.started_workers, 1U);
+    EXPECT_EQ(report.networks.peak_active_jobs, 1U);
+    EXPECT_EQ(report.team_workers, 4U);
+    EXPECT_EQ(report.peak_active_jobs, 4U);
 }
 TEST(rtc_event_assessment, worker_exceptions_join_and_propagate_by_index) {
     std::array<std::atomic<unsigned>, 2> finished{};

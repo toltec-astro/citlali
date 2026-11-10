@@ -9,21 +9,25 @@
 
 namespace citlali::pipeline {
 
+struct RtcObservationWorkReport {
+    utils::ParallelWorkReport networks;
+    unsigned team_workers = 0;
+    unsigned peak_active_jobs = 0;
+};
+
 // One observation owns the team. Each network runs on a member of that team;
 // when there are no unclaimed networks a free member can take detector work.
 // Detector callbacks are leaves: they never submit work or wait on another job.
 class RtcWorkerTeam {
 public:
     template<class Work>
-    static utils::ParallelWorkReport run_networks(std::size_t count, utils::ParallelExecution execution, Work work) {
+    static RtcObservationWorkReport run_networks(std::size_t count, utils::ParallelExecution execution, Work work) {
         if (!execution.workers) throw std::invalid_argument("RTC worker budget must be positive");
         if (!count) return {};
         RtcWorkerTeam team;
         Batch networks(count, [&](std::size_t i) { work(i, team); });
-        unsigned started = 0;
-        utils::parallel_for(execution.workers, execution, [&](std::size_t) {
+        const auto members = utils::parallel_for(execution.workers, execution, [&](std::size_t) {
             std::unique_lock lock(team.mutex_);
-            if (networks.next < count) ++started;
             while (networks.next < count) team.run_one(networks, lock);
 
             while (networks.finished < count) {
@@ -34,7 +38,8 @@ public:
             }
         });
         networks.rethrow_failure();
-        return {count, started, networks.peak};
+        const auto network_slots = static_cast<unsigned>(std::min<std::size_t>(count, execution.workers));
+        return {{count, network_slots, networks.peak}, members.started_workers, team.peak_active_jobs_};
     }
 
     // The network owner participates in its own batch. A batch leaves the
@@ -45,10 +50,14 @@ public:
         Batch batch(count, std::move(work));
         std::unique_lock lock(mutex_);
         const auto entry = detectors_.insert(detectors_.end(), &batch);
+        // The parent network is suspended until this batch joins. Count its
+        // owner only when it is actually executing a detector callback.
+        --active_jobs_;
         changed_.notify_all();
         while (batch.next < count) run_one(batch, lock);
         changed_.wait(lock, [&] { return batch.finished == count; });
         detectors_.erase(entry);
+        enter_job();
         batch.rethrow_failure();
         return batch.peak;
     }
@@ -70,11 +79,13 @@ private:
     void run_one(Batch &batch, std::unique_lock<std::mutex> &lock) {
         const auto index = batch.next++;
         batch.peak = std::max(batch.peak, static_cast<unsigned>(batch.next - batch.finished));
+        enter_job();
         lock.unlock();
         std::exception_ptr failure;
         try { batch.work(index); }
         catch (...) { failure = std::current_exception(); }
         lock.lock();
+        --active_jobs_;
         if (failure && index < batch.first_failure) {
             batch.first_failure = index;
             batch.failure = failure;
@@ -82,6 +93,8 @@ private:
         if (++batch.finished == batch.count) changed_.notify_all();
     }
 
+    void enter_job() { peak_active_jobs_ = std::max(peak_active_jobs_, ++active_jobs_); }
+    unsigned active_jobs_ = 0, peak_active_jobs_ = 0;
     std::mutex mutex_;
     std::condition_variable changed_;
     std::list<Batch *> detectors_;

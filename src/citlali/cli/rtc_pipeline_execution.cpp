@@ -1559,7 +1559,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   const auto effective_workers=configured?budget.execution.workers:workers;
   const citlali::cli::NativeRtcOutputLayout output_layout(output,ids,true,false,terminal);
   std::cout<<"Native observation setup: requested_workers="<<workers
-           <<" effective_workers="<<effective_workers
+           <<" effective_workers="<<(configured?effective_workers:std::min<std::size_t>(workers,ids.size()))
            <<" network_worker_limit="<<std::min<std::size_t>(effective_workers,ids.size())
            <<" terminal="<<citlali::cli::native_terminal_name(terminal)
            <<" output="<<std::quoted(output_layout.root().string())<<'\n';
@@ -1685,10 +1685,12 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     seconds[i]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
   };
   citlali::utils::ParallelWorkReport work_report;
+  RtcObservationWorkReport rtc_work;
   if(configured) {
-    work_report=RtcWorkerTeam::run_networks(ids.size(),budget.execution,[&](std::size_t i, RtcWorkerTeam &team) {
+    rtc_work=RtcWorkerTeam::run_networks(ids.size(),budget.execution,[&](std::size_t i, RtcWorkerTeam &team) {
         execute_network(i,&team);
     });
+    work_report=rtc_work.networks;
   } else {
     // Preserve the established other-mode scheduling boundary.
     std::vector<std::jthread> threads;
@@ -1730,8 +1732,9 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     execution["effective_workers"]=effective_workers;
     execution["available_workers"]=budget.available.available_threads;
     execution["availability_source"]=budget.available.source;
-    execution["started_workers"]=work_report.started_workers;
-    execution["peak_active_jobs"]=work_report.peak_active_jobs;
+    execution["started_workers"]=rtc_work.team_workers;
+    execution["peak_active_jobs"]=rtc_work.peak_active_jobs;
+    execution["peak_active_networks"]=work_report.peak_active_jobs;
     execution["numerical_library_threads_requested"]=1;
   }
   record["requested_internal_threads"]=1;
