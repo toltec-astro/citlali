@@ -212,9 +212,14 @@ def execute(
             raise ValueError("frozen optical health changed during feedback")
         stage_dir = work / f"weighted-{cycle:02d}"
         native_request = work / f"weighted-{cycle:02d}-request.json"
+        # The session binds the published health name. Its receipt can resolve
+        # to the private backing directory on NFS.
+        request_health = (
+            frozen_health if health is None else {**frozen_health, "path": str(health.absolute())}
+        )
         write_json(
             native_request,
-            dict(base, stage="cycle", health=frozen_health, cycle_index=cycle, models=models),
+            dict(base, stage="cycle", health=request_health, cycle_index=cycle, models=models),
         )
         record["stages"].append(
             native_call(

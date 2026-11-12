@@ -8,7 +8,11 @@
 #if defined(__APPLE__)
 #include <sys/stdio.h>
 #elif defined(__linux__)
+#include <cstdio>
+#include <random>
 #include <fcntl.h>
+#include <linux/magic.h>
+#include <sys/vfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
@@ -34,6 +38,17 @@ public:
             throw std::runtime_error("output already exists: " + output_.string());
         }
         std::filesystem::create_directories(output_.parent_path());
+#ifdef __linux__
+        struct statfs mount {};
+        if (::statfs(output_.parent_path().c_str(), &mount) == -1) {
+            throw std::filesystem::filesystem_error(
+                "identify output filesystem", output_, {errno, std::generic_category()});
+        }
+        if (mount.f_type == NFS_SUPER_MAGIC) {
+            claim_nfs_staging();
+            return;
+        }
+#endif
         // The return value, not a preceding exists() check, grants ownership.
         if (!std::filesystem::create_directory(staging_)) {
             throw std::runtime_error("pending output already claimed: " + staging_.string());
@@ -49,6 +64,24 @@ public:
 
     void publish() {
         if (published_) throw std::logic_error("output already published");
+#ifdef __linux__
+        if (!backing_.empty()) {
+            // NFS SYMLINK creates exactly one new name or fails if any entry
+            // already occupies it. Both aliases point directly at the same
+            // complete tree and remain relative if the parent is moved.
+            std::filesystem::create_directory_symlink(backing_.filename(), output_);
+            published_ = true;
+            // The final name is the commit point. After that, reporting a
+            // failed publication could make a caller write failure diagnostics
+            // into an already published tree. Only unlink our temporary name.
+            if (::unlink(staging_.c_str()) != 0) {
+                const int error = errno;
+                std::fprintf(stderr, "[warning] published %s; could not unlink %s (errno %d)\n",
+                             output_.c_str(), staging_.c_str(), error);
+            }
+            return;
+        }
+#endif
 #if defined(__APPLE__)
         const int result = ::renamex_np(staging_.c_str(), output_.c_str(), RENAME_EXCL);
 #elif defined(__linux__) && defined(SYS_renameat2)
@@ -70,6 +103,39 @@ public:
     }
 
 private:
+#ifdef __linux__
+    // NFS does not generally provide RENAME_NOREPLACE for directories. Keep
+    // the bytes in one real sibling directory for the published name's lifetime.
+    // The .pending alias keeps the ordinary failed-attempt inspection path.
+    void claim_nfs_staging() {
+        const auto parent = output_.parent_path();
+        std::random_device random;
+        while (backing_.empty()) {
+            const auto path = parent / (".citlali-data-" + std::to_string(random()) +
+                                        "-" + std::to_string(random()));
+            if (path == output_) continue;
+            std::error_code error;
+            if (std::filesystem::create_directory(path, error)) {
+                backing_ = path;
+                continue;
+            }
+            if (error && error != std::errc::file_exists) {
+                throw std::filesystem::filesystem_error("claim publication data", path, error);
+            }
+        }
+        std::error_code error;
+        std::filesystem::create_directory_symlink(backing_.filename(), staging_, error);
+        if (error) {
+            std::filesystem::remove(backing_);
+            if (error == std::errc::file_exists) {
+                throw std::runtime_error("pending output already claimed: " + staging_.string());
+            }
+            throw std::filesystem::filesystem_error("claim pending output", staging_, error);
+        }
+    }
+
+    std::filesystem::path backing_;
+#endif
     std::filesystem::path output_, staging_;
     bool published_ = false;
 };

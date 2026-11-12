@@ -296,3 +296,33 @@ TEST(staged_output_directory, rejects_existing_output_and_dangling_alias) {
     EXPECT_TRUE(std::filesystem::is_symlink(alias));
     EXPECT_FALSE(std::filesystem::exists(alias.string() + ".pending"));
 }
+
+TEST(staged_output_directory, publishes_the_complete_tree_and_survives_parent_move) {
+    namespace fs = std::filesystem;
+    TemporaryOutputRoots roots;
+    const auto parent = roots.root("health");
+    const auto output = parent / "products";
+    citlali::pipeline::StagedOutputDirectory attempt(output);
+    fs::create_directory(attempt.staging() / "array");
+    std::ofstream(attempt.staging() / "array/map") << "owned";
+    EXPECT_FALSE(fs::exists(output));
+    attempt.publish();
+    EXPECT_EQ(fs::symlink_status(attempt.staging()).type(), fs::file_type::not_found);
+    EXPECT_THROW(attempt.publish(), std::logic_error);
+    fs::rename(parent, roots.root("moved"));
+    std::string value;
+    std::ifstream(roots.root("moved") / "products/array/map") >> value;
+    EXPECT_EQ(value, "owned");
+}
+
+TEST(staged_output_directory, preserves_an_intervening_dangling_link) {
+    namespace fs = std::filesystem;
+    TemporaryOutputRoots roots;
+    const auto output = roots.root("products");
+    citlali::pipeline::StagedOutputDirectory attempt(output);
+    std::ofstream(attempt.staging() / "evidence") << "retained";
+    fs::create_directory_symlink("foreign", output);
+    EXPECT_THROW(attempt.publish(), fs::filesystem_error);
+    EXPECT_EQ(fs::read_symlink(output), fs::path("foreign"));
+    EXPECT_TRUE(fs::is_regular_file(attempt.staging() / "evidence"));
+}

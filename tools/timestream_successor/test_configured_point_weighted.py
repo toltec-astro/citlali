@@ -252,10 +252,32 @@ def orchestration(tmp_path, monkeypatch):
 
     def execute(**kwargs):
         return weighted.execute(prepared, work, reduction, Path('/synthetic/native'), request, record,
-                                native_call=native_call, bind=cli.bind, write_json=cli.write_json, **kwargs)
+                                native_call=state.native_call, bind=cli.bind, write_json=cli.write_json, **kwargs)
 
     state.native_call, state.execute = native_call, execute
     return state
+
+
+def test_saved_health_session_uses_published_name(orchestration):
+    state = orchestration
+    state.request.feedback_enabled = False
+    native_call = state.native_call
+
+    def publish(native, request_path, directory, **kwargs):
+        stage = native_call(native, request_path, directory, **kwargs)
+        if directory.name == "health":
+            products = directory / "products"
+            products.rename(directory / ".data")
+            products.symlink_to(".data", target_is_directory=True)
+        return stage
+
+    state.native_call = publish
+    state.execute()
+    health = state.work / "health/products/health.yaml"
+    frozen = state.record["frozen_health"]
+    assert frozen == cli.bind(health)
+    assert frozen["path"] != str(health)
+    assert state.calls[-1]["health"] == {"path": str(health), "sha256": frozen["sha256"]}
 
 
 @pytest.mark.parametrize("defect", [None, "generation", "decisions", "network"])
