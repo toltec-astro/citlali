@@ -16,6 +16,14 @@ and existing paths cannot be reused. Performance logging and downstream
 publishers consume prepared paths. Required FITS closes and FFTW creation have explicit resource
 owners. Configured POINT's separate atomic `reduNN` creation is unchanged.
 
+On Linux NFS the staged-directory owner writes a complete native stage into
+a hidden sibling directory. The pending name points there during construction.
+Publication hard-links that relative symlink to the final name and then removes
+the pending alias. An existing final name stops publication. A failed attempt
+retains its data. To archive or move a stage, keep its enclosing directory
+including hidden entries, or copy the contents through the published name.
+Configured observation FITS products are ordinary files.
+
 Native PTC settings are checked by the private application-boundary
 `NativePtcConfiguration` during setup. It resolves `NativePtcSetup` from the
 verified APT array identity before native ingress (single network) or shared

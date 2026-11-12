@@ -326,3 +326,22 @@ TEST(staged_output_directory, preserves_an_intervening_dangling_link) {
     EXPECT_EQ(fs::read_symlink(output), fs::path("foreign"));
     EXPECT_TRUE(fs::is_regular_file(attempt.staging() / "evidence"));
 }
+
+#ifdef __linux__
+TEST(staged_output_directory, reconciles_a_lost_link_reply_only_for_the_owned_inode) {
+    namespace fs = std::filesystem;
+    TemporaryOutputRoots roots;
+    const auto pending = roots.root("products.pending");
+    const auto output = roots.root("products");
+    fs::create_directories(roots.root(".data"));
+    fs::create_directory_symlink(".data", pending);
+    EXPECT_THROW(citlali::pipeline::detail::reconcile_publication_link(pending, output, EIO),
+                 fs::filesystem_error);
+    fs::create_directory_symlink(".data", output);
+    EXPECT_THROW(citlali::pipeline::detail::reconcile_publication_link(pending, output, EEXIST),
+                 fs::filesystem_error);
+    fs::remove(output);
+    ASSERT_EQ(::linkat(AT_FDCWD, pending.c_str(), AT_FDCWD, output.c_str(), 0), 0);
+    EXPECT_NO_THROW(citlali::pipeline::detail::reconcile_publication_link(pending, output, EIO));
+}
+#endif

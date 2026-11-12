@@ -590,10 +590,14 @@ int execute_saved_map(const fs::path &input,const fs::path &output) {
 #else
         attempt["process_peak_rss_bytes"]=usage.ru_maxrss*1024;
 #endif
-        write_yaml(staging/"attempt.yaml",attempt);publication.publish();return 0;
+        write_yaml(staging/"attempt.yaml",attempt);
     } catch(const std::exception &e) {
         attempt["outcome"]="failed";attempt["cause"]=e.what();attempt["no_complete_output_directory"]=true;
         write_yaml(staging/"attempt.yaml",attempt);throw;
     }
+    // The prepared bytes are immutable once publication starts. An NFS
+    // communication error can leave the final name visible to other readers.
+    publication.publish();
+    return 0;
 }
 } // namespace

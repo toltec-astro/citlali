@@ -12,12 +12,31 @@
 #include <random>
 #include <fcntl.h>
 #include <linux/magic.h>
+#include <sys/stat.h>
 #include <sys/vfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
 namespace citlali::pipeline {
+
+#ifdef __linux__
+namespace detail {
+// A retransmitted NFS LINK can report an error after the server committed it.
+// Compare the links themselves: following them would also accept a separately
+// created foreign symlink to the same directory.
+inline void reconcile_publication_link(const std::filesystem::path &pending,
+                                       const std::filesystem::path &output, int error) {
+    struct stat source {}, final {};
+    if (::lstat(pending.c_str(), &source) == 0 && S_ISLNK(source.st_mode) &&
+        ::lstat(output.c_str(), &final) == 0 && S_ISLNK(final.st_mode) &&
+        source.st_dev == final.st_dev && source.st_ino == final.st_ino) return;
+    throw std::filesystem::filesystem_error(
+        "could not confirm publication without replacement", pending, output,
+        {error, std::generic_category()});
+}
+}  // namespace detail
+#endif
 
 // One direct native attempt owns one .pending directory. Failed attempts are
 // deliberately retained for diagnosis. Publication never replaces any entry;
@@ -66,10 +85,11 @@ public:
         if (published_) throw std::logic_error("output already published");
 #ifdef __linux__
         if (!backing_.empty()) {
-            // NFS SYMLINK creates exactly one new name or fails if any entry
-            // already occupies it. Both aliases point directly at the same
-            // complete tree and remain relative if the parent is moved.
-            std::filesystem::create_directory_symlink(backing_.filename(), output_);
+            // Link the symlink inode itself. LINK cannot overwrite a name,
+            // and the relative target stays valid when the parent is moved.
+            if (::linkat(AT_FDCWD, staging_.c_str(), AT_FDCWD, output_.c_str(), 0) != 0) {
+                detail::reconcile_publication_link(staging_, output_, errno);
+            }
             published_ = true;
             // The final name is the commit point. After that, reporting a
             // failed publication could make a caller write failure diagnostics
@@ -126,11 +146,19 @@ private:
         std::error_code error;
         std::filesystem::create_directory_symlink(backing_.filename(), staging_, error);
         if (error) {
-            std::filesystem::remove(backing_);
-            if (error == std::errc::file_exists) {
+            // The SYMLINK reply can likewise be lost. Its freshly allocated
+            // random target identifies this claim. Preserve both names if an
+            // I/O failure makes the outcome unknowable.
+            std::error_code inspected;
+            const auto target = std::filesystem::read_symlink(staging_, inspected);
+            if (!inspected && target == backing_.filename()) return;
+            if (error == std::errc::file_exists &&
+                (!inspected || inspected == std::errc::invalid_argument)) {
+                std::filesystem::remove(backing_);
                 throw std::runtime_error("pending output already claimed: " + staging_.string());
             }
-            throw std::filesystem::filesystem_error("claim pending output", staging_, error);
+            throw std::filesystem::filesystem_error("could not confirm pending output claim",
+                                                    backing_, staging_, error);
         }
     }
 
