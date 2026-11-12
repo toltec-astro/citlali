@@ -336,10 +336,20 @@ TEST(staged_output_directory, reconciles_a_lost_link_reply_only_for_the_owned_in
     fs::create_directories(roots.root(".data"));
     fs::create_directory_symlink(".data", pending);
     EXPECT_THROW(citlali::pipeline::detail::reconcile_publication_link(pending, output, EIO),
-                 fs::filesystem_error);
+                 citlali::pipeline::UnconfirmedDirectoryPublication);
+    fs::create_directory(output);
+    try {
+        citlali::pipeline::detail::reconcile_publication_link(pending, output, EEXIST);
+        FAIL() << "foreign final directory was accepted";
+    } catch (const citlali::pipeline::UnconfirmedDirectoryPublication &) {
+        FAIL() << "distinct occupied directory was not reported as a definite conflict";
+    } catch (const fs::filesystem_error &error) {
+        EXPECT_EQ(error.code(), std::errc::file_exists);
+    }
+    fs::remove(output);
     fs::create_directory_symlink(".data", output);
     EXPECT_THROW(citlali::pipeline::detail::reconcile_publication_link(pending, output, EEXIST),
-                 fs::filesystem_error);
+                 citlali::pipeline::UnconfirmedDirectoryPublication);
     fs::remove(output);
     ASSERT_EQ(::linkat(AT_FDCWD, pending.c_str(), AT_FDCWD, output.c_str(), 0), 0);
     EXPECT_NO_THROW(citlali::pipeline::detail::reconcile_publication_link(pending, output, EIO));

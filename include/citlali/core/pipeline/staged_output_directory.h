@@ -20,6 +20,13 @@
 
 namespace citlali::pipeline {
 
+// The server may already have exposed the prepared bytes. Callers may log
+// this error, but must not rewrite the pending tree to report a failed run.
+class UnconfirmedDirectoryPublication : public std::filesystem::filesystem_error {
+public:
+    using std::filesystem::filesystem_error::filesystem_error;
+};
+
 #ifdef __linux__
 namespace detail {
 // A retransmitted NFS LINK can report an error after the server committed it.
@@ -29,9 +36,19 @@ inline void reconcile_publication_link(const std::filesystem::path &pending,
                                        const std::filesystem::path &output, int error) {
     struct stat source {}, final {};
     if (::lstat(pending.c_str(), &source) == 0 && S_ISLNK(source.st_mode) &&
-        ::lstat(output.c_str(), &final) == 0 && S_ISLNK(final.st_mode) &&
-        source.st_dev == final.st_dev && source.st_ino == final.st_ino) return;
-    throw std::filesystem::filesystem_error(
+        ::lstat(output.c_str(), &final) == 0) {
+        if (source.st_dev == final.st_dev && source.st_ino == final.st_ino) return;
+        if (error == EEXIST) {
+            // A separate alias could expose our prepared data. Rewrite the
+            // failure receipt only if the occupant is demonstrably unrelated.
+            std::error_code inspected;
+            if (!std::filesystem::equivalent(pending, output, inspected) && !inspected) {
+                throw std::filesystem::filesystem_error("publish output without replacement",
+                    pending, output, {error, std::generic_category()});
+            }
+        }
+    }
+    throw UnconfirmedDirectoryPublication(
         "could not confirm publication without replacement", pending, output,
         {error, std::generic_category()});
 }
