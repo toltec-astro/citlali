@@ -58,7 +58,8 @@ def test_invalid_member_plan_never_opens_native(pair, tmp_path, monkeypatch, def
 
 
 @pytest.mark.parametrize(
-    "defect", [None, "second_failed", "checksum", "wcs", "missing_array", "write"]
+    "defect",
+    [None, "second_failed", "checksum", "wcs", "missing_array", "write", "receipt", "binary"],
 )
 def test_two_member_lifetimes_and_required_output(pair, tmp_path, monkeypatch, defect):
     path = tmp_path / "config.yaml"
@@ -141,10 +142,37 @@ def test_two_member_lifetimes_and_required_output(pair, tmp_path, monkeypatch, d
             status="completed",
             products=rows,
         )
+        member["executable"] = cli.bind(binary)
+        if index and defect == "binary":
+            member["executable"]["sha256"] = "f" * 64
         cli.write_json(directory / "RUN.json", member)
         return member
 
     monkeypatch.setattr(cli, "_run_observation", observe)
+    if defect is None:
+        from configured_science_coadd import ObservationMean
+
+        add = ObservationMean.add
+
+        def reject_and_retry(self, obs, raw, member):
+            if obs == BRACKET_OBSERVATIONS[-1]:
+                bad = deepcopy(member)
+                bad["products"][-1]["sha256"] = "0" * 64
+                with pytest.raises(ValueError, match="parent FITS changed"):
+                    add(self, obs, raw, bad)
+                assert self.observations == [BRACKET_OBSERVATIONS[0]]
+            add(self, obs, raw, member)
+
+        monkeypatch.setattr(ObservationMean, "add", reject_and_retry)
+    if defect == "receipt":
+        write_json = cli.write_json
+
+        def fail_receipt(path, record):
+            if path.name == ".RUN.pending" and record["status"] == "completed":
+                raise OSError("final receipt failure")
+            write_json(path, record)
+
+        monkeypatch.setattr(cli, "write_json", fail_receipt)
     if defect == "write":
         write = fits.HDUList.writeto
 
@@ -158,12 +186,13 @@ def test_two_member_lifetimes_and_required_output(pair, tmp_path, monkeypatch, d
     if defect:
         with pytest.raises((ValueError, OSError)):
             science.execute(path, binary, launch_dir=tmp_path)
-        assert json.loads((root / "RUN.json").read_text())["status"] == "failed"
+        failed = json.loads((root / ".coadd-pending/RUN.json").read_text())
+        assert failed["status"] == "failed" and failed["products"] == []
         assert not (root / "coadd").exists()
         return
     assert science.execute(path, binary, launch_dir=tmp_path) == root
     assert events[-1] == ("closed", 152392)
-    run = json.loads((root / "RUN.json").read_text())
+    run = json.loads((root / "coadd/RUN.json").read_text())
     assert run["status"] == "completed" and len(run["products"]) == 3
     for product in run["products"]:
         assert [p["observation"] for p in product["parents"]] == list(BRACKET_OBSERVATIONS)

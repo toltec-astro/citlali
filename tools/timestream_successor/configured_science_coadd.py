@@ -54,11 +54,16 @@ class ObservationMean:
             len(products) == len(arrays) and {p["array"] for p in products} == set(arrays),
             "SCIENCE coadd requires each array exactly once per observation",
         )
+        updated = {}
+        wcs = self.wcs if self.wcs is not None else products[0]["WCS"]
         for product in products:
-            self._add_array(raw, observation, product)
+            updated[product["array"]] = self._add_array(raw, observation, product, wcs)
+        # A late incompatible array or numerical overflow rejects this whole member.
+        self.sums = updated
+        self.wcs = wcs
         self.observations.append(observation)
 
-    def _add_array(self, raw, observation, product):
+    def _add_array(self, raw, observation, product, common_wcs):
         array = product["array"]
         filename = f"toltec_science_{observation:06d}_{array}_successor.fits"
         require(
@@ -82,7 +87,7 @@ class ObservationMean:
                 head["ARRAY"] == array
                 and head["BUNIT"] == "mJy/beam"
                 and hdus[0].data.shape == self.shape
-                and (self.wcs is None or wcs == self.wcs)
+                and wcs == common_wcs
                 and all(head[k] == wcs[k] for k in grid_keys(head) if k != "NOMBFWHM")
                 and head["NOMBFWHM"] == product["nominal_beam_fwhm_arcsec"],
                 "coadd WCS, shape, unit, array or nominal beam differs",
@@ -99,15 +104,21 @@ class ObservationMean:
                     ),
                     "member FITS does not realize the requested coadd grid",
                 )
-            self.wcs = wcs
-            if array not in self.sums:
-                self.sums[array] = ArraySum(
+            previous = self.sums.get(array)
+            if previous is None:
+                state = ArraySum(
                     np.zeros(self.shape, dtype=np.float64),
                     np.zeros(self.shape, dtype=np.int64),
                     fits.Header([head.cards[k] for k in (*wcs, "ARRAY", "NOMBFWHM")]),
                     [],
                 )
-            state = self.sums[array]
+            else:
+                state = ArraySum(
+                    previous.total.copy(),
+                    previous.count.copy(),
+                    previous.header,
+                    previous.parents.copy(),
+                )
             require(state.header["NOMBFWHM"] == head["NOMBFWHM"], "member nominal beams differ")
             valid = hdus["SCI_SUPPORT"].data.astype(bool)
             with np.errstate(over="raise", invalid="raise"):
@@ -121,6 +132,7 @@ class ObservationMean:
                 native_product_identity=product["native_product_identity"],
             )
         )
+        return state
 
     def publish(self, directory):
         require(tuple(self.observations) == BRACKET_OBSERVATIONS, "incomplete coadd membership")

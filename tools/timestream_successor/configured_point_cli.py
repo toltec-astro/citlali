@@ -277,15 +277,15 @@ def _run_coadd(reduction, members, native, version, launch_dir, source, config_b
     )
 
     def checkpoint():
-        temporary = reduction / ".RUN.pending"
+        temporary = pending / ".RUN.pending"
         write_json(temporary, record)
-        temporary.replace(reduction / "RUN.json")
+        temporary.replace(pending / "RUN.json")
 
+    pending.mkdir()
     try:
         checkpoint()
         (reduction / "received.yaml").write_bytes(config_bytes)
         runs.mkdir()
-        pending.mkdir()
         for obs in BRACKET_OBSERVATIONS:
             (runs / str(obs)).mkdir()
         mean = ObservationMean(members[0])
@@ -295,15 +295,20 @@ def _run_coadd(reduction, members, native, version, launch_dir, source, config_b
                 member = _run_observation(
                     directory, request, native, version, launch_dir, source, config_bytes, lifetime
                 )
+            if member["executable"] != record["executable"] or bind(native) != record["executable"]:
+                raise ValueError("SCIENCE member executable differs from the coadd generation")
             mean.add(obs, directory / str(obs) / "raw", member)
             record["members"].append(dict(observation=obs, run=bind(directory / "RUN.json")))
             checkpoint()
         products = mean.publish(pending)
-        pending.rename(reduction / "coadd")
         record.update(products=products, status="completed", seconds=time.monotonic() - started)
         checkpoint()
+        # The maps and their final receipt become visible in one rename in our reserved root.
+        pending.rename(reduction / "coadd")
     except Exception as exc:
-        record.update(status="failed", error=str(exc), seconds=time.monotonic() - started)
+        record.update(
+            status="failed", products=[], error=str(exc), seconds=time.monotonic() - started
+        )
         checkpoint()
         raise
     print(f"SCIENCE coadd complete: {reduction / 'coadd'}", flush=True)

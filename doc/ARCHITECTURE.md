@@ -15,8 +15,9 @@ one sum and count image per array. Under
 `SCI-MAP:uniform_observation_coadd_coefficient@1` a supported observation
 contributes once. The unshifted arithmetic mean uses the individual maps'
 fixed nominal beam. Unsupported pixels have zero count and unavailable signal.
-All three FITS files become visible together under `coadd/`. The reduction's
-`RUN.json` binds the two member receipts and final products. This engineering
+All three FITS files and their binding receipt become visible together under
+`coadd/`. During execution the receipt lives in `.coadd-pending/RUN.json`.
+The same file is published as `coadd/RUN.json` on success. This engineering
 increment has no feedback, measured response or coadd covariance.
 
 [Current integration and release scope](CURRENT_STATE.md) distinguish the
