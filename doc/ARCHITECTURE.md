@@ -1,5 +1,24 @@
 # Citlali Architecture
 
+## Configured two-observation SCIENCE M0
+
+The configured SCIENCE entry accepts the ordered 152390 and 152392 bracket
+inputs in one merged YAML with `coadd.enabled: true`. It resolves both native
+observation plans before reserving a single reduction. Each member runs to M0
+with its own dated pointing corrections and observation session. Its native
+workers close before the next member starts. The individual receipts and maps
+live under `members/<obs>/` in the reduction directory.
+
+The configured MAP product owner consumes each authenticated published signal
+and its scientific support on the requested common celestial grid. It retains
+one sum and count image per array. Under
+`SCI-MAP:uniform_observation_coadd_coefficient@1` a supported observation
+contributes once. The unshifted arithmetic mean uses the individual maps'
+fixed nominal beam. Unsupported pixels have zero count and unavailable signal.
+All three FITS files become visible together under `coadd/`. The reduction's
+`RUN.json` binds the two member receipts and final products. This engineering
+increment has no feedback, measured response or coadd covariance.
+
 [Current integration and release scope](CURRENT_STATE.md) distinguish the
 accepted development baseline from scientific acceptance and historical checkpoints.
 The concrete `citlali_successor_input_bindings` library owns application-boundary

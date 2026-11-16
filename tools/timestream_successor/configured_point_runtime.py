@@ -10,6 +10,7 @@ import sys
 RUNTIME_MODULES = (
     "configured_map_frames",
     "configured_science_cli",
+    "configured_science_coadd",
     "configured_science_products",
     "configured_point_assessment",
     "configured_point_cli",

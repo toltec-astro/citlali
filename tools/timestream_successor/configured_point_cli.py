@@ -24,7 +24,12 @@ import time
 
 import yaml
 
-from configured_point_config import BRACKET_SCHEMA, load_request
+from configured_point_config import (
+    BRACKET_OBSERVATIONS,
+    BRACKET_SCHEMA,
+    load_coadd_members,
+    load_request,
+)
 from configured_point_runtime import data_root
 from configured_point_parallel import PointArrayExecutor, THREAD_LIMITS
 from configured_point_session import PointObservationSession, native_command
@@ -221,26 +226,97 @@ def release_transport(work):
 
 
 def execute(config_path, native, *, launch_dir=None, mode="pointing"):
-    with ExitStack() as lifetime:
-        return _execute(config_path, native, launch_dir, lifetime, mode)
-
-
-def _execute(config_path, native, launch_dir, lifetime, mode="pointing"):
     launch_dir = Path.cwd() if launch_dir is None else launch_dir
     config_path = config_path.resolve()
     native = native.resolve()
-    received = yaml.safe_load(config_path.read_text())
-    request = load_request(received, launch_dir)
-    if mode not in ("pointing", "science") or request.reduction_type != mode:
+    config_bytes = config_path.read_bytes()
+    received = yaml.safe_load(config_bytes)
+    source = {"path": str(config_path), "sha256": hashlib.sha256(config_bytes).hexdigest()}
+    coadd = received.get("coadd") if isinstance(received, dict) else None
+    combined = mode == "science" and isinstance(coadd, dict) and coadd.get("enabled") is True
+    if combined:
+        members = load_coadd_members(received, launch_dir)
+    else:
+        members = (load_request(received, launch_dir),)
+    if mode not in ("pointing", "science") or members[0].reduction_type != mode:
         raise ValueError("configured entry and requested reduction mode differ")
-    science = mode == "science"
+    version = subprocess.check_output([str(native), "--version"], text=True).strip()
+    reduction = reserve_reduction(members[0].output_dir)
+    if combined:
+        _run_coadd(reduction, members, native, version, launch_dir, source, config_bytes)
+    else:
+        with ExitStack() as lifetime:
+            _run_observation(
+                reduction, members[0], native, version, launch_dir, source, config_bytes, lifetime
+            )
+    return reduction
+
+
+def _run_coadd(reduction, members, native, version, launch_dir, source, config_bytes):
+    from configured_science_coadd import ObservationMean, COEFFICIENT
+
+    started = time.monotonic()
+    runs = reduction / "members"
+    pending = reduction / ".coadd-pending"
+    record = dict(
+        schema="citlali-configured-science-coadd-m0-v1",
+        status="running",
+        received_config=source,
+        executable=bind(native),
+        version=version,
+        observations=list(BRACKET_OBSERVATIONS),
+        map=members[0].effective_config["successor"]["map"],
+        ranks=members[0].ranks,
+        workers=members[0].workers,
+        coefficient=COEFFICIENT,
+        additional_shift_pixels_xy=[0, 0],
+        members=[],
+        products=[],
+        response="unmeasured",
+        covariance="unavailable",
+    )
+
+    def checkpoint():
+        temporary = reduction / ".RUN.pending"
+        write_json(temporary, record)
+        temporary.replace(reduction / "RUN.json")
+
+    try:
+        checkpoint()
+        (reduction / "received.yaml").write_bytes(config_bytes)
+        runs.mkdir()
+        pending.mkdir()
+        for obs in BRACKET_OBSERVATIONS:
+            (runs / str(obs)).mkdir()
+        mean = ObservationMean(members[0])
+        for obs, request in zip(BRACKET_OBSERVATIONS, members, strict=True):
+            directory = runs / str(obs)
+            with ExitStack() as lifetime:
+                member = _run_observation(
+                    directory, request, native, version, launch_dir, source, config_bytes, lifetime
+                )
+            mean.add(obs, directory / str(obs) / "raw", member)
+            record["members"].append(dict(observation=obs, run=bind(directory / "RUN.json")))
+            checkpoint()
+        products = mean.publish(pending)
+        pending.rename(reduction / "coadd")
+        record.update(products=products, status="completed", seconds=time.monotonic() - started)
+        checkpoint()
+    except Exception as exc:
+        record.update(status="failed", error=str(exc), seconds=time.monotonic() - started)
+        checkpoint()
+        raise
+    print(f"SCIENCE coadd complete: {reduction / 'coadd'}", flush=True)
+
+
+def _run_observation(
+    reduction, request, native, version, launch_dir, source, config_bytes, lifetime
+):
+    science = request.reduction_type == "science"
     label = "SCIENCE" if science else "POINT"
     publisher = publish_maps
     if science:
         from configured_science_products import publish_maps as publisher
-    # Reject unsupported requests before creating any reduction output.
-    version = subprocess.check_output([str(native), "--version"], text=True).strip()
-    reduction = reserve_reduction(request.output_dir)
     work = reduction / (".science-work" if science else ".point-work")
     work.mkdir()
     record = {
@@ -248,7 +324,7 @@ def _execute(config_path, native, launch_dir, lifetime, mode="pointing"):
         if science
         else "citlali-configured-point-run-v1",
         "status": "running",
-        "received_config": bind(config_path),
+        "received_config": source,
         "executable": bind(native),
         "version": version,
         "launch_directory": str(launch_dir.resolve()),
@@ -259,7 +335,7 @@ def _execute(config_path, native, launch_dir, lifetime, mode="pointing"):
         "downstream_legacy_image_analysis_compatible": False,
     }
     started = time.monotonic()
-    shutil.copyfile(config_path, work / "received.yaml")
+    (work / "received.yaml").write_bytes(config_bytes)
     write_json(reduction / "RUN.json", record)
     array_executor = None
     try:
@@ -440,7 +516,7 @@ def _execute(config_path, native, launch_dir, lifetime, mode="pointing"):
             )
         write_json(reduction / "RUN.json", record)
         print(f"{label} complete: {published}", flush=True)
-        return reduction
+        return record
     except Exception as exc:
         record.update(status="failed", seconds=time.monotonic() - started, error=str(exc))
         write_json(reduction / "RUN.json", record)

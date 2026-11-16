@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit single-observation compact-source SCIENCE entry.
+"""Configured SCIENCE entry for individual observations and the bracket-pair M0 coadd.
 
 The shared coordinator retains the accepted native observation lifetime and
 resource ownership. Its mode admission rejects POINT requests at this entry.

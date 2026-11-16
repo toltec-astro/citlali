@@ -294,6 +294,29 @@ def _calibration(config, *, bracket=False):
     return tuple(dispositions)
 
 
+def load_coadd_members(config: dict, launch_dir: Path) -> tuple[PointRequest, ...]:
+    """Resolve both bracket acquisitions before allocating an output or opening raw data."""
+    inputs = config.get("inputs")
+    if config.get("coadd") != {"enabled": True} or config["coadd"]["enabled"] is not True:
+        raise ValueError("bracket M0 coadd supports only coadd.enabled=true")
+    if not isinstance(inputs, list) or len(inputs) != len(BRACKET_OBSERVATIONS):
+        raise ValueError("bracket M0 coadd requires both input observations")
+    members = []
+    for obs, item in zip(BRACKET_OBSERVATIONS, inputs, strict=True):
+        # Coaddition belongs to the enclosing reduction. Each native plan
+        # receives exactly one observation and its own dated calibration.
+        member = load_request(dict(config, inputs=[item], coadd={"enabled": False}), launch_dir)
+        effective = member.effective_config
+        if (
+            effective["successor"]["schema"] != BRACKET_SCHEMA
+            or effective["inputs"][0]["meta"]["name"] != f"{obs}_0_2"
+            or member.coverage_cut != 0.15
+        ):
+            raise ValueError("coadd requires bracket M0 of 152390 then 152392 with coverage 0.15")
+        members.append(member)
+    return tuple(members)
+
+
 def load_request(config: dict, launch_dir: Path) -> PointRequest:
     """Return the requested POINT plan and a one-way native compatibility copy.
 

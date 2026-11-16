@@ -26,6 +26,7 @@ package-dir = {"" = "tools/timestream_successor"}
 py-modules = [
   "configured_map_frames",
   "configured_science_cli",
+  "configured_science_coadd",
   "configured_science_products",
   "configured_point_assessment",
   "configured_point_cli",
