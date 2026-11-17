@@ -1,0 +1,25 @@
+{
+  "source": "4daebbed30542f04dd3090efd22c601a156fc772",
+  "cli": "/work/toltec/citlali_dev/citlali-ngc4449-m0-20261109/health-publication-81756dd6a-work/configured-coadd-m0/unity-build/native/citlali",
+  "sha256": "81d24e041967805936c2085a64369620332592b42ac5e1392ba2971350a5994e",
+  "mounts": {
+    "nfs": {
+      "filesystem": "nfs",
+      "path": "/work/toltec/citlali_dev/coadd-job-scratch/1921002/tmp",
+      "tests": 7,
+      "junit_sha256": "e0ffa1017967ddb4eef4c9004b2609d0b0ee009e4619dc68961d9347d3e74bfc"
+    }
+  },
+  "ctest": {
+    "disposition": "same previously reviewed JINC assertion; full CTest returned 8",
+    "exit_code": 8,
+    "tests": 1466,
+    "junit_sha256": "b194d1daf26ce190c6dee1e1f844a4584feca91eff405e18c711ada812ebe6ba"
+  },
+  "root": "uey7wijixfjxbu4obh6wenz4bngnx7dx",
+  "lock_sha256": "82e863f0ea9e495034520931149595fd646f2a15dbdbe146023b7568a401a113",
+  "python_cases": 427,
+  "baseline_cases": 207,
+  "execution_owner": "Grant",
+  "job": "1921002"
+}

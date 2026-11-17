@@ -1,0 +1,158 @@
+{
+  "date": "2026-11-17",
+  "owner": "Grant Wilson",
+  "directive": "I accept the two-observation SCIENCE M0 coadd at `4daebbed3` as a bounded software increment. Record the acceptance and integrate it locally into mainline. Then give me the push command.",
+  "disposition": "Accepted and integrated locally as a bounded software increment",
+  "accepted_application": "4daebbed30542f04dd3090efd22c601a156fc772",
+  "accepted_tree": "c046cd5d1211dee4ff7e8416c15391a44d163f95",
+  "execution_owner": "Grant",
+  "integration": {
+    "branch": "codex/refactor-mainline",
+    "previous_mainline": "8a59aaee284a5ca6f0183f9de7da575374b75abb",
+    "method": "Fast-forward to the exact tested application followed by a documentation and evidence commit.",
+    "included_prerequisites": {
+      "bracket_corrected_science_m0": "5b583ca1d7bec55f5f98b22e199bc86fadbb6229",
+      "rtc_peer_comparison": "2a9521a55afbf01070f31729a350b6d8670deff7",
+      "rtc_detector_workers": "23326e84ae3663344340c08b3ad4a9dac7de4010",
+      "nfs_health_publication": "81756dd6a2002cdce426618876f75e680240727b"
+    },
+    "prerequisite_scope": "These commits enter mainline as ancestors of the owner-accepted and tested coadd application. Their broader operational uses retain their own evidence boundaries.",
+    "initial_worktree": "Only AGENTS.md was modified, containing Grant's already approved Unity directory rule. The index and tested candidate worktree were clean.",
+    "directory_rule": "The acceptance documentation commit also records the owner-directed Unity directory rule added on 2026-11-17.",
+    "github_push_owner": "Grant"
+  },
+  "scope": {
+    "mode": "Configured SCIENCE engineering M0 from one YAML",
+    "observations": [
+      152390,
+      152392
+    ],
+    "arrays": [
+      "a1100",
+      "a1400",
+      "a2000"
+    ],
+    "workers": 16,
+    "node_count": 1,
+    "ranks": [
+      10,
+      10,
+      10
+    ],
+    "pixel_size_arcsec": 2.0,
+    "coverage_cut": 0.15,
+    "shape": [
+      409,
+      455
+    ],
+    "frame": "FK5/J2000 RA-Dec TAN",
+    "additional_shift_pixels_xy": [
+      0,
+      0
+    ],
+    "pointing": "Existing per-observation bracketing corrections",
+    "coadd_coefficient": "SCI-MAP:uniform_observation_coadd_coefficient@1",
+    "feedback_applications": 0
+  },
+  "environment": {
+    "profile": "unity-gcc13",
+    "compiler": "GNU 13.3.0",
+    "spack_root_dag": "uey7wijixfjxbu4obh6wenz4bngnx7dx",
+    "lock_sha256": "82e863f0ea9e495034520931149595fd646f2a15dbdbe146023b7568a401a113",
+    "native_sha256": "81d24e041967805936c2085a64369620332592b42ac5e1392ba2971350a5994e",
+    "cfitsio": "4.7.0",
+    "ccfits": "2.6",
+    "software_job": "1921002",
+    "reduction_job": "1924744",
+    "node": "toltec-cpu002",
+    "managed_binding": "dag-match"
+  },
+  "software": {
+    "mac_focused_coadd_passed": 14,
+    "mac_config_preflight": "Completed with --require-all at the accepted application",
+    "unity_configured_python_passed": 427,
+    "unity_baseline_passed": 207,
+    "unity_nfs_publication_passed": 7,
+    "unity_ctest": {
+      "registered": 1466,
+      "passed": 1464,
+      "failed": 1,
+      "disabled": 1,
+      "exit_code": 8,
+      "exception": "Previously owner-reviewed JincDiscrete.CancellationIsAlgebraicOnlyAndInvalidAdmissionFails assertion reports 1.1102230246251565e-16 versus zero.",
+      "disabled_case": "citlali::MapFitterLifecycle.ExactProductSequence"
+    }
+  },
+  "review_dispositions": {
+    "scientific_behavioral": "Matched the job 1863013 engineering reference with zero differing signal, observation-count and scientific-support pixels in all three arrays. WCS, nominal-beam metadata, inputs, realized pointing corrections, detector-health decisions and rank settings matched. Both observations started 16 workers and all native stages completed without unexpected error-level messages.",
+    "architecture_ownership": "Independent exact-source review passed with recorded limitations. The coordinator admits both member requests before execution and runs one native observation lifetime at a time. MAP owns the supported-pixel arithmetic, counts, WCS and parent bindings. Complete coadd products and their receipt publish together.",
+    "repository_evidence": "The accepted application and tree are pinned. Original controls, owner-run logs, failed attempts and isolated candidate are retained. Compact receipts are copied here and external artifacts are bound below. Execution evidence applies to the tested application SHA."
+  },
+  "independent_review": {
+    "reviewer": "/root/two_obs_m0_review",
+    "candidate": "4daebbed30542f04dd3090efd22c601a156fc772",
+    "base": "81756dd6a2002cdce426618876f75e680240727b",
+    "disposition": "Pass with recorded limitations, no outstanding static source findings.",
+    "scope": "Atomic observation admission, executable identity, sequential lifetimes, publication failures, supported-pixel arithmetic, counts, nominal beam, WCS, parent bindings, focused tests and runtime packaging.",
+    "evidence": "Prior independent review recovered and confirmed by the same reviewer on 2026-11-17 before integration.",
+    "limitation": "Runtime gates were pending at the original source review. Grant subsequently supplied the bound software and comparison evidence. A later packet-only du failure-reporting finding was repaired, and job 1924744 records a complete successful storage inventory."
+  },
+  "resource_observation": {
+    "wall_seconds": 3047.7316133989953,
+    "control_serial_wall_seconds": 2931.685635275033,
+    "peak_process_rss_KiB": 116762328,
+    "control_largest_member_rss_KiB": 119934096,
+    "step_cgroup_peak_bytes": 133796454400,
+    "retained_output_KiB": 94359,
+    "retained_comparison_KiB": 12,
+    "retained_scratch_KiB": 0,
+    "limitations": "One comparison pair. The cgroup value includes charged file cache. Retained disk usage is measured after execution. Peak temporary disk usage is unmeasured."
+  },
+  "unity_write_root": "/work/toltec/wilson/citlali/ngc4449-coadd-m0",
+  "remaining_scope": [
+    "Coadded iterative feedback",
+    "Larger cohorts, hundred-observation capacity and square-degree scaling",
+    "Amplitude, extended-source response and covariance qualification",
+    "Production deployment and runtime replacement",
+    "Full resolution of the retained JINC roundoff assertion"
+  ],
+  "external_evidence_root": "/Users/gwilson/.codex/visualizations/2026/11/03/01a19edc-cf82-74b0-a34b-01547e7314a9/citlali-science-coadd-m0-20261116",
+  "external_evidence_sha256": {
+    "wilson-review.PP1vl9/comparison/comparison.json": "1e37f385022afd3631967b7e02c9eddbed063902863fa370e8893c78164233ab",
+    "wilson-review.PP1vl9/comparison/COMPLETED.json": "55a4df6b58fcbde3fa73a8a6277baf782f120045c77ef327fd207e1cd8904694",
+    "review.zX5qmL/unity-build/COMPLETED.json": "040909365116898c70b65fc742b3c6ae050a3b4f4e3d8bdd3f79797992cca5d3",
+    "wilson-review.PP1vl9/storage-1924744.json": "9f93bfcac19bdb81c9e29eca8d544a44177b55edbc0b62525594fc6fe1840d94",
+    "mac-config.tUYSU8/checked-revision.txt": "a7da6ec36c7851922b7196daa305212f9fa5328ea2cdf022810fc18aa79f0229",
+    "mac-config.tUYSU8/focused.log": "756fa77864dabd289f57cd960499c88c85a29ef07986f5754b380fc6e40f05df",
+    "mac-config.tUYSU8/focused.xml": "09095145494acc9b9145bd56f5b956c18368bb0b60500c529f2c277cdb4e6a43",
+    "mac-config.tUYSU8/config.log": "993e39d78bfc5bbdd34ce581eb484356e3e69b493045b97477d4c5c86b9d6de4",
+    "review.zX5qmL/unity-build/ctest.log": "b98a3f391b1520c3d64323cfb39e1581359e8c455fc7722ebe00aad23fbf55ee",
+    "review.zX5qmL/unity-build/ctest.xml": "b194d1daf26ce190c6dee1e1f844a4584feca91eff405e18c711ada812ebe6ba",
+    "review.zX5qmL/unity-build/configured.xml": "53c6c0e30064107459d900397669319b3c51debd25100f8d9fd71b68249d5d1c",
+    "review.zX5qmL/unity-build/nfs.xml": "e0ffa1017967ddb4eef4c9004b2609d0b0ee009e4619dc68961d9347d3e74bfc",
+    "review.zX5qmL/unity-build/baseline.log": "5e8d396c647c0a649920f343f8a3ffe20ba64415f992b594862b5d609893e814",
+    "review.zX5qmL/storage-1921002.json": "49e5565fbb7ddee65a9aa03338cf54134595de2cc628029fd088e01b09e7aad7",
+    "wilson-run/SHA256SUMS": "9873d7d8807724d4cf96f5db1276020618f62b68c0db0727c1b21b4da401433f",
+    "wilson-run/science.yaml": "43b84050b1add6d1b8fb1c015443eaae36b09a5e71fca8bd532d51884b01996e",
+    "wilson-run/runtime.py": "f3cd5c6a4508e5803e4d66a5b65b24bab568886b3842ec2e432f306f20f04609",
+    "wilson-run/run.py": "3c7d7f3c228885d227dc6a253728242b21f3c4652de6d0652b4dc98c23ae9b72",
+    "wilson-run/compare.py": "893199701cb0754140e498399a093aefc8e98dabaf28a053fffe4e9ed60dc4fd",
+    "wilson-run/coadd.sbatch": "7a9b3024a1d630caad53fdca2c93c69afdab94e9fc81e764e6c9fc0657a99543",
+    "wilson-run/task-env.sh": "8a3a83eb8b55665415108d933a049b697d471d98e2c9a50ff60d1f239c95e037",
+    "wilson-review.PP1vl9/coadd-1924744.log": "b708618289dbb06c6389b7b2e1f970a6059519020d7124d7756663d86552b847",
+    "wilson-review.PP1vl9/comparison/science.json": "9fd2b55b619465fe29a20c6c2c0202d0c9344e0e64cd7ffafe9e6d8f188cafeb",
+    "wilson-review.PP1vl9/comparison/science.log": "928863d8ad6cb604bc2f280d731cca4e6a01c72774ed73f75010a2488893cb6a",
+    "wilson-review.PP1vl9/comparison/version.log": "d5740600c0edf6e7d926652057e3f6b9a28b5de85310d3d943a9df9f69b2b6de",
+    "wilson-review.PP1vl9/comparison/linkage.log": "311aac55a4b3a51fde5595f5182ffd7033289e606cf3746d0bc5a28a82f5d813",
+    "wilson-review.PP1vl9/output/redu00/coadd/RUN.json": "afd1d351c673ff2eda8fa525b0284b6219b5a0ffdf561503518b83eb1c32e06f",
+    "wilson-review.PP1vl9/output/redu00/members/152390/RUN.json": "80d53a0ab7fee3f3240edf7f8bc13dc356c3a3afea553f81f806495c35a5340c",
+    "wilson-review.PP1vl9/output/redu00/members/152392/RUN.json": "ef4a82a1dd67792e15741c19b06afd5325128c7d61b658c9b86b3ccc979d804d",
+    "WORK_ORDER.txt": "631f5a9910bfed6f3d7576e57eec5ca279fd721f24b1b097a5973a1f28bd1e61"
+  },
+  "copied_evidence_sha256": {
+    "COMPARISON.json": "1e37f385022afd3631967b7e02c9eddbed063902863fa370e8893c78164233ab",
+    "COMPLETED.json": "55a4df6b58fcbde3fa73a8a6277baf782f120045c77ef327fd207e1cd8904694",
+    "SOFTWARE.json": "040909365116898c70b65fc742b3c6ae050a3b4f4e3d8bdd3f79797992cca5d3",
+    "STORAGE.json": "9f93bfcac19bdb81c9e29eca8d544a44177b55edbc0b62525594fc6fe1840d94"
+  }
+}

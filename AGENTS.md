@@ -16,6 +16,17 @@ State the execution owner in preflight and every delegated review. Report
 unexecuted gates as pending; never infer a pass or integrate from preparation.
 No direct Unity access or GitHub push is authorized by this rule.
 
+## Unity working directories — owner directive 2026-11-17
+
+Place new TolTEC work on Unity in the relevant commissioning directory, the
+designated Citlali refactor build directory, or a task directory under
+`/work/toltec/wilson`. The top level of `/work/toltec` is shared collaboration
+storage. Name the write root before staging a packet. Route transfers, Slurm
+working directories and logs, build products, temporary files, caches, science
+outputs, and receipts to the approved location. Apply temporary-file settings
+inside each Slurm step. Read shared inputs, tested binaries, and comparison
+controls in place. Using node-local `/tmp` requires Grant's explicit approval.
+
 ## Governance Preflight
 
 Before planning or editing governed work, read

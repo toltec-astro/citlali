@@ -1,3 +1,27 @@
+## Two-observation SCIENCE M0 acceptance — 2026-11-17
+
+Grant authorized local integration of exact application
+`4daebbed30542f04dd3090efd22c601a156fc772`, tree
+`c046cd5d1211dee4ff7e8416c15391a44d163f95`, as a bounded software increment.
+Local `codex/refactor-mainline` fast-forwarded from
+`8a59aaee284a5ca6f0183f9de7da575374b75abb` to that tested application.
+The subsequent documentation and evidence commit records the acceptance and
+the previously owner-approved Unity directory rule in `AGENTS.md`.
+That rule was the sole initial working-tree edit.
+
+This integrates the candidate's bracketing-pointing route at `5b583ca1d`,
+RTC peer-comparison repair at `2a9521a55`, detector workers at `23326e84a`,
+and NFS publication repair at `81756dd6a` as its prerequisites. The
+[acceptance record](../validation/science_coadd_m0_2026-11-17/OWNER_ACCEPTANCE.json)
+binds the full identities, exact-source review, Unity software job `1921002`
+and matched coadd job `1924744`. The final coadd exactly matches engineering
+job `1863013` across three arrays and three planes per array.
+
+Acceptance covers the specified two-observation M0 engineering workflow.
+The recorded JINC roundoff exception remains explicit. Grant owns publication
+to GitHub and all runtime execution. Candidate worktrees and original evidence
+are retained.
+
 ## CFITSIO 4.7.0 Mac acceptance — 2026-11-09
 
 At Grant’s direction, clean local `codex/refactor-mainline` fast-forwarded from

@@ -1,3 +1,26 @@
+## Two-observation SCIENCE M0 accepted locally — 2026-11-17
+
+Grant accepted application `4daebbed30542f04dd3090efd22c601a156fc772` for
+the configured 152390 and 152392 M0 coadd from one YAML. Its ancestry includes
+bracketing-pointing admission, RTC peer-comparison optimization, shared detector
+workers and the Linux NFS publication repair. The qualification uses one Unity
+node, sixteen workers, ranks 10/10/10, the existing RA/Dec grid and zero additional
+shift. Job `1924744` matched all nine array planes against job `1863013`.
+
+The Mac focused tests and required config preflight completed. Unity passed 427
+configured Python cases, 207 baseline cases and seven focused publication cases.
+Full CTest returned 8 for the previously reviewed JINC roundoff assertion, with
+1,464 passes and one historical disabled case. The independent exact-source
+review passed with recorded limits. [Owner acceptance and evidence](../validation/science_coadd_m0_2026-11-17/OWNER_ACCEPTANCE.json)
+
+Measured command time was 3,047.73 seconds against 2,931.69 seconds for the
+separate controls and engineering coadd. Peak process RSS was 111.4 GiB,
+whole-step memory including charged file cache reached 124.6 GiB, and retained
+output occupied 92.1 MiB. The run used
+`/work/toltec/wilson/citlali/ngc4449-coadd-m0`. Source response, coadd
+covariance, coadded feedback and larger-cohort scaling remain open. Grant
+continues to own runtime execution and GitHub publication.
+
 ## Mac CFITSIO 4.7.0 upgrade accepted — 2026-11-09
 
 Grant accepted `5a041bcdb` for the Mac Spack development build. All eight

@@ -1,0 +1,82 @@
+{
+  "status": "matched",
+  "job": "1924744",
+  "source": "4daebbed30542f04dd3090efd22c601a156fc772",
+  "native_sha256": "81d24e041967805936c2085a64369620332592b42ac5e1392ba2971350a5994e",
+  "coadd_receipt_sha256": "afd1d351c673ff2eda8fa525b0284b6219b5a0ffdf561503518b83eb1c32e06f",
+  "control_job": "1863013",
+  "control_receipt_sha256": "685b7d2d6dfde89a50ca1c81b09b943486ddf65e36862317ed53befc92dc565d",
+  "members": [
+    {
+      "observation": 152390,
+      "started_workers": 16,
+      "matched_input_bindings": true,
+      "bracket_and_health_matched": true,
+      "individual_seconds": 1458.5056618659291,
+      "control_seconds": 1391.685877861979,
+      "control_rss_KiB": 112643740
+    },
+    {
+      "observation": 152392,
+      "started_workers": 16,
+      "matched_input_bindings": true,
+      "bracket_and_health_matched": true,
+      "individual_seconds": 1573.3799591891002,
+      "control_seconds": 1538.9520447850227,
+      "control_rss_KiB": 119934096
+    }
+  ],
+  "array_planes": {
+    "a1100": {
+      "PRIMARY": {
+        "pixels": 186095,
+        "different": 0
+      },
+      "OBS_COUNT": {
+        "pixels": 186095,
+        "different": 0
+      },
+      "SCI_SUPPORT": {
+        "pixels": 186095,
+        "different": 0
+      }
+    },
+    "a1400": {
+      "PRIMARY": {
+        "pixels": 186095,
+        "different": 0
+      },
+      "OBS_COUNT": {
+        "pixels": 186095,
+        "different": 0
+      },
+      "SCI_SUPPORT": {
+        "pixels": 186095,
+        "different": 0
+      }
+    },
+    "a2000": {
+      "PRIMARY": {
+        "pixels": 186095,
+        "different": 0
+      },
+      "OBS_COUNT": {
+        "pixels": 186095,
+        "different": 0
+      },
+      "SCI_SUPPORT": {
+        "pixels": 186095,
+        "different": 0
+      }
+    }
+  },
+  "wall_seconds": 3047.7316133989953,
+  "gnu_time_maxrss_KiB": 116762328,
+  "step_cgroup_peak": {
+    "group": "system.slice/toltec-cpu002_slurmstepd.scope/job_1924744/step_0/user/task_0",
+    "bytes": 133796454400
+  },
+  "control_serial_wall_seconds": 2931.685635275033,
+  "control_largest_member_maxrss_KiB": 119934096,
+  "disk_usage": "storage-1924744.json (retained KiB after job)"
+}

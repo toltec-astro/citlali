@@ -1,5 +1,18 @@
 # Citlali refactor — current state
 
+Grant accepted the two-observation SCIENCE M0 coadd at `4daebbed3` on
+2026-11-17. The integrated development baseline includes the ordered 152390
+and 152392 bracket-corrected route from one YAML, rank ten in all three arrays,
+and sixteen workers on one Unity node. Job `1924744` reproduced the engineering
+coadd from job `1863013` exactly in signal, observation count and scientific
+support. The [acceptance record](../validation/science_coadd_m0_2026-11-17/OWNER_ACCEPTANCE.json)
+binds the source, prerequisites, software gates, independent review and runtime
+evidence. Unity CTest retains the previously reviewed JINC roundoff failure and
+one historical disabled case. Coadded feedback, larger cohorts, source response,
+covariance and production qualification remain open. The Unity directory rule
+in `AGENTS.md` governs new work, and this run used
+`/work/toltec/wilson/citlali/ngc4449-coadd-m0`.
+
 Grant accepted CFITSIO 4.7.0 at `5a041bcdb` on 2026-11-09 for Mac development.
 The configured 152389 POINT and single-observation SCIENCE products through
 M5 matched their CFITSIO 4.3.0 controls. Unity qualification and end-to-end
