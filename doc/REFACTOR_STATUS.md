@@ -1,3 +1,12 @@
+## Ordinary SCIENCE M0 post-notch repair accepted — 2026-11-18
+
+Grant accepted the RTC post-notch change at `fc0bfcdc8` for ordinary SCIENCE
+M0. In Unity job `1985996` all 22 final RTC decisions and all 45 member and
+coadd FITS data planes for 152390 and 152392 matched control `dfa4a609e`.
+The application stays on its candidate branch pending an integration decision.
+The next observational gate uses the same binary to check scan-sign noise and
+one application of the unfiltered coadd model. [Owner acceptance and evidence](../validation/science_post_notch_2026-11-18/OWNER_ACCEPTANCE.json)
+
 ## Two-observation SCIENCE M0 accepted locally — 2026-11-17
 
 Grant accepted application `4daebbed30542f04dd3090efd22c601a156fc772` for

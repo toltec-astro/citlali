@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-18",
+  "owner": "Grant Wilson",
+  "owner_disposition": "I accept the post-notch change at `fc0bfcdc8` as a bounded SCIENCE M0 repair.",
+  "application": "fc0bfcdc896d58319112a1ffcef81359b9571302",
+  "tree": "74e927ca15a759cafb12adaebeedab099467ade4",
+  "direct_parent": "2c97b3ad2b5d107364c0c7d8b4cde6a8e2cab05e",
+  "matched_control": "dfa4a609e04ce7cb02ca0ae2f5595ea0905d51f4",
+  "integration_status": "Candidate branch codex/science-notch-20261118. This record documents the owner decision. Application integration requires a separate disposition.",
+  "scope": "Ordinary configured SCIENCE omits the unrequested intermediate post-notch assessment. RTC still applies the filters and makes the final post-low-pass decision before CAL. An explicitly requested post-notch diagnostic remains a required product.",
+  "execution_owner": "Grant",
+  "software": {
+    "mac_profile": "macos-llvm20",
+    "unity_profile": "unity-gcc13",
+    "unity_software_job": 1978157,
+    "unity_candidate_binary_sha256": "5bc8751573084a121d8bc99da50c6b67f0e15e81a04f877de2ca155ae2ffd1b2",
+    "unity_lock_sha256": "82e863f0ea9e495034520931149595fd646f2a15dbdbe146023b7568a401a113",
+    "focused_each_platform": "Four focused RTC and five SCIENCE routing cases passed.",
+    "broader_each_platform": "464 configured Python and 207 baseline cases passed. Required config preflight passed all eight compatibility cases.",
+    "mac_ctest": "1470 passed, one historical fitter case disabled, exit 0.",
+    "unity_ctest": "1470 passed, one historical fitter case disabled. Exit 8 for the previously reviewed JINC exact-zero comparison at 1.1102230246251565e-16."
+  },
+  "matched_m0": {
+    "unity_job": 1985996,
+    "observations": [152390, 152392],
+    "conditions": "Single toltec-cpu001 node, same 16 workers, ranks 10/10/10, bracket-corrected RA/Dec grid and no feedback.",
+    "scientific_behavior": "All 22 final post-low-pass decision file digests matched. CAL payload inventory, detector drops and health, contributors and bracketing corrections matched. Pixel data were byte-identical in all 45 FITS planes across six member maps and three coadds.",
+    "architecture": "RTC owns the intermediate measurement and final decision. Both owner-run traces followed the intended ordinary path for their revision. The independent exact-source review covers requested detective publication.",
+    "elapsed_seconds_control_candidate": [2866.277, 2513.244],
+    "max_process_rss_KiB_control_candidate": [120106424, 87074672],
+    "retained_KiB_control_candidate": [94395, 94381],
+    "measurement_scope": "A single control-first pair. Candidate file-cache benefit is visible. Peak memory is maximum process RSS and disk is retained size."
+  },
+  "evidence": {
+    "local_packet": "/Users/gwilson/.codex/visualizations/2026/11/03/01a19edc-cf82-74b0-a34b-01547e7314a9/citlali-science-notch-20261118",
+    "sha256_by_path": {
+      "INDEPENDENT_REVIEW.json": "a1099504425c5f527641fd2dd9fbd1eded40904a69b564019350a27454f9e6f1",
+      "software-mac-20261118T210718.607447Z/COMPLETED.json": "83801b4e5d76e5bdb50753b9c3a4fde3d0277ec2da1ca11e46ee655e09a56bd8",
+      "review-software.KgNVz1/SOFTWARE.json": "74c50371a5e85d9137cfe7806d7e6448b8c1e17f756c60dff6607f2b86a89c75",
+      "matched/review-unity.e6IElb/job-1985996/COMPLETED.json": "a772f5228ec3bc77ab1ba0f6efeb528382ce96d4ad3f7fb9175d08fb42e02570",
+      "matched/review-unity.e6IElb/job-1985996/comparison.json": "b1a8a6b15c09aaff0fdf37ea539fc3d96ea787bdd192c1db534f070d685918e1"
+    }
+  },
+  "open_scope": "Separate work covers observational jackknife and sparse accumulation, iterative coadd feedback, real-data detective output, source response, filtering and production."
+}
