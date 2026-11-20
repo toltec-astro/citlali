@@ -134,3 +134,5 @@ sibling `tolteca_test_data` checkout enables the additional reader/solver and
 
 The prior Conan implementation is preserved on its baseline branch and in the
 workspace archive. `refs/citlali` remains read-only evidence.
+
+For coordinated Tune-model comparison, see [model consumption](docs/model-comparison.md).
