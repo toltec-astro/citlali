@@ -1,3 +1,5 @@
+#include <iomanip>
+#include <set>
 #include <citlali/core/utils/constants.h>
 #include <citlali/core/utils/utils.h>
 #include <citlali/core/engine/calib.h>
@@ -9,8 +11,26 @@ void Calib::get_apt(const std::string &filepath, std::vector<std::string> &raw_f
     // store apt filepath
     apt_filepath = filepath;
     // read in the apt table
-    auto [apt_temp, header, map_with_strs] = to_map_from_ecsv_mixted_type(filepath);
+    auto [apt_temp, header, map_with_strs, metadata, uids, uid_refs] = to_map_from_ecsv_mixted_type(filepath);
 
+    apt_meta = metadata;
+    kids_readout = YAML::Node{};
+    if (map_with_strs.contains("kids_readout")) {
+        kids_readout = YAML::Load(map_with_strs.at("kids_readout"));
+        if (kids_readout["schema"].as<std::string>() != "kids.apt_readout/1" || !kids_readout["networks"].IsSequence() || uids.empty())
+            throw std::runtime_error("Invalid joint APT binding or noninteger detector UIDs");
+    }
+    if (kids_readout.IsMap()) for (auto network : kids_readout["networks"]) {
+        for (auto row : network["rows"]) for (const char *name : {"uid", "group_id", "resonator_id"})
+            row[name].SetTag("tag:yaml.org,2002:str");
+        for (auto group : network["groups"]) {
+            group["group_id"].SetTag("tag:yaml.org,2002:str");
+            for (std::size_t j=0;j<group["resonator_ids"].size();++j)
+                group["resonator_ids"][j].SetTag("tag:yaml.org,2002:str");
+        }
+    }
+    detector_uids = std::move(uids);
+    detector_uid_refs = std::move(uid_refs);
     // vector to hold any missing header keys
     std::vector<std::string> missing_header_keys, empty_header_keys;
 
@@ -78,10 +98,18 @@ void Calib::get_apt(const std::string &filepath, std::vector<std::string> &raw_f
         n_dets_temp = n_dets_temp + (apt["nw"].array() == interfaces_vec(i)).count();
     }
 
+    for (auto *ids : {&detector_uids, &detector_uid_refs}) {
+        std::vector<std::int64_t> selected;
+        if (!ids->empty()) for (Eigen::Index j=0; j<apt["nw"].size(); ++j)
+            if ((apt["nw"](j)==interfaces_vec.array()).any()) selected.push_back(ids->at(j));
+        *ids = std::move(selected);
+    }
+    std::vector<std::string> numeric_columns;
+    for (const auto &[name, values] : apt) numeric_columns.push_back(name);
     // clear apt
     apt_temp.clear();
     // populate apt temp
-    for (auto const& value: apt_header_keys) {
+    for (auto const& value: numeric_columns) {
         apt_temp[value].setZero(n_dets_temp);
         Eigen::Index i = 0;
         for (Eigen::Index j=0; j<apt["nw"].size(); ++j) {
@@ -95,7 +123,7 @@ void Calib::get_apt(const std::string &filepath, std::vector<std::string> &raw_f
     // clear apt
     apt.clear();
     // populate apt table
-    for (auto const& value: apt_header_keys) {
+    for (auto const& value: numeric_columns) {
         apt[value].setZero(n_dets_temp);
         apt[value] = apt_temp[value];
     }
@@ -105,6 +133,100 @@ void Calib::get_apt(const std::string &filepath, std::vector<std::string> &raw_f
 
     // run setup on new apt table
     setup();
+}
+
+void Calib::update_kids_diagnostics(const YAML::Node &diagnostics) {
+    if (!kids_readout.IsMap()) return;
+    if (!diagnostics["scans"].IsMap())
+        throw std::runtime_error("Joint beammap lacks recovery diagnostics");
+    apt_meta["kids_diagnostics"] = "kids_diagnostics.yaml";
+    apt_meta["kids_recovery"] = YAML::Clone(diagnostics["readout"]);
+    const std::vector<std::string> names{"kids_sample_flag", "kids_rank_min",
+        "kids_condition_max", "kids_samples", "kids_recovery_excluded"};
+    for (const auto &name : names) apt[name] = Eigen::VectorXd::Zero(n_dets);
+    apt["kids_rank_min"].setConstant(std::numeric_limits<double>::infinity());
+    std::map<std::int64_t, Eigen::Index> rows;
+    for (Eigen::Index i=0; i<n_dets; ++i) rows.emplace(detector_uids.at(i), i);
+    for (const auto &entry : diagnostics["scans"]) for (const auto &row : entry.second["detectors"]) {
+        const auto i=rows.at(row["uid"].as<std::int64_t>());
+        apt["kids_sample_flag"](i)=static_cast<unsigned>(apt["kids_sample_flag"](i)) | row["sample_flag_union"].as<unsigned>();
+        apt["kids_rank_min"](i)=std::min(apt["kids_rank_min"](i), row["rank_min"].as<double>());
+        apt["kids_condition_max"](i)=std::max(apt["kids_condition_max"](i), row["condition_max"].as<double>());
+        apt["kids_samples"](i)+=row["samples"].as<double>();
+        apt["kids_recovery_excluded"](i)+=row["recovery_excluded"].as<double>();
+    }
+    const double unknown=std::numeric_limits<double>::quiet_NaN();
+    for (const auto &name : {"kids_noise_multiplier_r", "kids_noise_multiplier_x", "kids_usable_sample_fraction"})
+        apt[name]=Eigen::VectorXd::Constant(n_dets,unknown);
+    for (Eigen::Index i=0;i<n_dets;++i) {
+        const double samples=apt["kids_samples"](i), excluded=apt["kids_recovery_excluded"](i);
+        if (excluded<0 || excluded>samples)
+            throw std::runtime_error("Recovery excluded count exceeds observed samples");
+        if (samples>0) apt["kids_usable_sample_fraction"](i)=1-excluded/samples;
+    }
+    for (const auto &network : diagnostics["readout"]["networks"]) {
+        std::map<std::string,YAML::Node> groups;
+        for (const auto &g:network["groups"]) groups.emplace(g["group_id"].as<std::string>(),g);
+        for (const auto &row:network["rows"]) {
+            const auto i=rows.at(row["uid"].as<std::int64_t>());
+            const auto gid=row["group_id"].as<std::string>(), rid=row["resonator_id"].as<std::string>();
+            const auto ids=groups.at(gid)["resonator_ids"].as<std::vector<std::string>>();
+            const auto j=std::find(ids.begin(),ids.end(),rid)-ids.begin();
+            const auto noise=network["recovery"][gid]["noise_amplification"];
+            if (j==ids.size() || !noise.IsSequence() || noise.size()!=2*ids.size())
+                throw std::runtime_error("Missing reference noise multipliers for APT resonator");
+            apt["kids_noise_multiplier_r"](i)=noise[2*j].as<double>();
+            apt["kids_noise_multiplier_x"](i)=noise[2*j+1].as<double>();
+        }
+    }
+    apt_meta["kids_noise_multiplier_reference"]="Sweep reference state; standard deviation relative to neighbours known; same probes and IQ covariance; fixed calibration";
+    apt_meta["kids_usable_sample_fraction"]="1 - kids_recovery_excluded/kids_samples; recovery coverage before later timestream cuts; NaN when no samples";
+}
+
+void Calib::write_apt(const std::string &filepath) const {
+    if (detector_uids.empty()) {
+        Eigen::MatrixXd values(n_dets, apt_header_keys.size());
+        for (std::size_t j=0; j<apt_header_keys.size(); ++j) values.col(j)=apt.at(apt_header_keys[j]);
+        to_ecsv_from_matrix(filepath, values, apt_header_keys, apt_meta);
+        return;
+    }
+    // Numeric detector properties use double; identity never passes through it.
+    if (detector_uids.size()!=static_cast<std::size_t>(n_dets) ||
+        (!detector_uid_refs.empty() && detector_uid_refs.size()!=static_cast<std::size_t>(n_dets)))
+        throw std::runtime_error("Beammap identity columns must match the detector rows");
+    std::vector<std::string> columns=apt_header_keys;
+    for (const auto &[name, values] : apt)
+        if (std::find(columns.begin(),columns.end(),name)==columns.end()) columns.push_back(name);
+    const std::set<std::string> flags{"flag", "flag2", "input_flag", "kids_fit_flag", "kids_flag", "kids_sample_flag"};
+    YAML::Node header;
+    for (const auto &name : columns) {
+        YAML::Node col;
+        col["name"]=name;
+        col["datatype"]=(name=="uid" || name=="uid_ref") ? "int64" : flags.contains(name) ? "uint32" : "float64";
+        const auto unit=apt_header_units.find(name);
+        if (unit!=apt_header_units.end() && unit->second!="N/A" && !unit->second.empty()) col["unit"]=unit->second;
+        header["datatype"].push_back(col);
+    }
+    header["meta"]=YAML::Clone(apt_meta);
+    header["schema"]="astropy-2.0";
+    std::ofstream output(filepath+".ecsv");
+    output.exceptions(std::ios::badbit | std::ios::failbit);
+    output << "# %ECSV 1.0\n# ---\n";
+    std::istringstream lines(YAML::Dump(header));
+    for (std::string line; std::getline(lines,line);) output << "# " << line << '\n';
+    for (std::size_t j=0;j<columns.size();++j) output << (j ? " " : "") << columns[j];
+    output << '\n' << std::setprecision(std::numeric_limits<double>::max_digits10);
+    for (Eigen::Index i=0;i<n_dets;++i) {
+        for (std::size_t j=0;j<columns.size();++j) {
+            const auto &name=columns[j];
+            if (j) output << ' ';
+            if (name=="uid") output << detector_uids[i];
+            else if (name=="uid_ref") output << detector_uid_refs[i];
+            else if (flags.contains(name)) output << static_cast<std::uint32_t>(apt.at(name)(i));
+            else output << apt.at(name)(i);
+        }
+        output << '\n';
+    }
 }
 
 void Calib::get_hwpr(const std::string &filepath, bool sim_obs) {

@@ -5,7 +5,7 @@ project(
     VERSION 4.1.0
     DESCRIPTION "TolTEC data reduction pipeline engine"
     HOMEPAGE_URL "https://toltec-astro.github.io/citlali"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 include(CTest)
@@ -16,7 +16,7 @@ option(CITLALI_ENABLE_OPENMP "Build with OpenMP parallelism" ON)
 set(CITLALI_HAS_OPENMP "${CITLALI_ENABLE_OPENMP}")
 
 find_package(TulaCMake 3 CONFIG REQUIRED)
-find_package(kidscpp 3.1 CONFIG REQUIRED)
+find_package(kidscpp 3.1 CONFIG REQUIRED COMPONENTS kids io fitting)
 find_package(
     tula 3.1 CONFIG REQUIRED
     COMPONENTS
@@ -107,6 +107,7 @@ target_link_libraries(
         tula::eigen
         tula::netcdf
         tula::enum
+        tula::cli
         tula::perflibs
         tula::grppi
         Spectra::Spectra

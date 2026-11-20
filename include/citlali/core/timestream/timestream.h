@@ -20,6 +20,7 @@
 #include <citlali/core/utils/toltec_io.h>
 
 #include <citlali/core/mapmaking/map.h>
+#include <citlali/core/timestream/kids.h>
 
 namespace timestream {
 
@@ -181,6 +182,7 @@ struct TimeStream : internal::TCDataBase<Derived>,
 
     // data status struct
     Status status;
+    KidsDiagnostics kids;
 
     // kernel timestreams
     data_t<Eigen::MatrixXd> kernel;
@@ -1038,6 +1040,8 @@ void TCProc::append_base_to_netcdf(netCDF::NcFile &fo, TCData<tcdata_t, Eigen::M
     NcVar det_ra_v = fo.getVar("det_ra");
     NcVar det_dec_v = fo.getVar("det_dec");
 
+    in.kids.append(fo, n_pts_exists);
+
     // append data (doing this per row is way faster than transposing
     // and populating them at once)
     for (std::size_t i=0; i<TULA_SIZET(n_pts); ++i) {
@@ -1101,7 +1105,11 @@ void TCProc::append_base_to_netcdf(netCDF::NcFile &fo, TCData<tcdata_t, Eigen::M
         if (!apt_v.isNull()) {
             for (std::size_t i=0; i<TULA_SIZET(n_dets_exists); ++i) {
                 start_index_apt[0] = i;
-                apt_v.putVar(start_index_apt, size_apt, &calib.apt[x.first](i));
+                const auto &typed_ids=x.first=="uid_ref"?calib.detector_uid_refs:calib.detector_uids;
+                if ((x.first=="uid" || x.first=="uid_ref") && !typed_ids.empty()) {
+                    long long uid=typed_ids.at(i);
+                    apt_v.putVar(start_index_apt,size_apt,&uid);
+                } else apt_v.putVar(start_index_apt, size_apt, &calib.apt[x.first](i));
             }
         }
     }

@@ -192,6 +192,35 @@ public:
 
     // number of scans completed
     int n_scans_done;
+    std::unique_ptr<std::mutex> kids_diagnostics_mutex = std::make_unique<std::mutex>();
+    YAML::Node kids_diagnostics;
+
+    template <class Data>
+    void record_kids_diagnostics(const Data &data) {
+        if (!calib.kids_readout.IsMap() || data.kids.samples.empty()) return;
+        std::lock_guard<std::mutex> lock(*kids_diagnostics_mutex);
+        kids_diagnostics["schema"]="kids.map_diagnostics/1";
+        kids_diagnostics["readout"]=YAML::Clone(data.kids.metadata);
+        kids_diagnostics["readout"].remove("input_slices");
+        auto scan=kids_diagnostics["scans"][std::to_string(data.index.data)];
+        scan["input_slices"]=data.kids.metadata["input_slices"];
+        const auto &flags=data.kids.samples.at("kids_sample_flag");
+        for (Eigen::Index c=0;c<flags.cols();++c) {
+            auto row=scan["detectors"][c];
+            row["uid"]=std::to_string(calib.detector_uids.at(c));
+            row["nw"]=static_cast<int>(calib.apt.at("nw")(c));
+            unsigned bits=0;std::size_t excluded=0;
+            for (Eigen::Index t=0;t<flags.rows();++t) {
+                unsigned value=static_cast<unsigned>(flags(t,c));bits|=value;
+                if (value & ~static_cast<unsigned>(kids::reduce::condition_high)) ++excluded;
+            }
+            row["samples"]=flags.rows();row["recovery_excluded"]=excluded;
+            row["sample_flag_union"]=bits;
+            row["rank_min"]=data.kids.samples.at("kids_rank").col(c).minCoeff();
+            row["condition_max"]=data.kids.samples.at("kids_condition").col(c).maxCoeff();
+        }
+    }
+
 
     // manual offsets for nws and hwp
     std::map<std::string,double> interface_sync_offset;
@@ -347,6 +376,7 @@ public:
 };
 
 void Engine::obsnum_setup() {
+    kids_diagnostics=YAML::Node{};
     if (rtcproc.run_extinction) {
         // get atm model
         rtcproc.calibration.setup(telescope.tau_225_GHz);
@@ -1454,7 +1484,7 @@ void Engine::create_tod_files() {
 
     // add apt table
     for (auto const& x: calib.apt) {
-        netCDF::NcVar apt_v = fo.addVar("apt_" + x.first,netCDF::ncDouble, n_dets_dim);
+        netCDF::NcVar apt_v = fo.addVar("apt_" + x.first, ((x.first=="uid" && !calib.detector_uids.empty()) || (x.first=="uid_ref" && !calib.detector_uid_refs.empty())) ? netCDF::NcType(netCDF::ncInt64) : netCDF::NcType(netCDF::ncDouble), n_dets_dim);
         apt_v.putAtt("units",calib.apt_header_units[x.first]);
     }
 
@@ -2091,6 +2121,7 @@ void Engine::write_maps(fits_io_type &fits_io, fits_io_type &noise_fits_io, map_
     mb->wcs.crval[2] = toltec_io.array_freq_map[calib.arrays[maps_to_arrays(i)]];
     mb->wcs.crval[3] = stokes_index;
 
+    const auto first_detector_hdu=fits_io->at(map_index).hdus.size();
     // signal map
     fits_io->at(map_index).add_hdu("signal_" + map_name + rtcproc.polarization.stokes_params[stokes_index], mb->signal[i]);
     fits_io->at(map_index).add_wcs(fits_io->at(map_index).hdus.back(), mb->wcs, telescope.tel_header["Header.Source.Epoch"](0));
@@ -2157,6 +2188,23 @@ void Engine::write_maps(fits_io_type &fits_io, fits_io_type &noise_fits_io, map_
         fits_io->at(map_index).add_hdu("sig2noise_" + map_name + rtcproc.polarization.stokes_params[stokes_index], sig2noise);
         fits_io->at(map_index).add_wcs(fits_io->at(map_index).hdus.back(), mb->wcs, telescope.tel_header["Header.Source.Epoch"](0));
         fits_io->at(map_index).hdus.back()->addKey("UNIT", "N/A", "Unit of map");
+    }
+
+    if (map_grouping=="detector" && calib.kids_readout.IsMap()) {
+        const auto uid=calib.detector_uids.at(i % calib.n_dets);
+        for (const auto &network:calib.kids_readout["networks"]) for (const auto &row:network["rows"]) {
+            if (row["uid"].as<std::int64_t>()!=uid) continue;
+            for (auto h=first_detector_hdu;h<fits_io->at(map_index).hdus.size();++h) {
+                auto *plane=fits_io->at(map_index).hdus[h];
+                plane->addKey("DETUID",std::to_string(uid),"Exact APT-local detector UID");
+                plane->addKey("APTREF",network["roster"]["uid"].as<std::string>(),"Identity reference APT",true);
+                plane->addKey("APTNS",network["roster"]["namespace_uid"].as<std::string>(),"Identity reference namespace");
+                plane->addKey("GROUP_ID",row["group_id"].as<std::string>(),"Calibration-local fit group");
+                plane->addKey("RES_ID",row["resonator_id"].as<std::string>(),"Calibration-local resonator");
+                plane->addKey("PROBECH",row["channel"].as<int>(),"Channel defining the x coordinate");
+                plane->addKey("KIDSDIAG",std::string("kids_diagnostics.yaml"),"Identity, calibration and recovery diagnostics");
+            }
+        }
     }
 
     // write noise maps
@@ -2327,6 +2375,14 @@ void Engine::write_stats() {
         };
 
     netCDF::NcFile fo(stats_filename + ".nc", netCDF::NcFile::replace);
+    if (kids_diagnostics.IsMap()) {
+        const auto serialized=YAML::Dump(kids_diagnostics);
+        fo.putAtt("kids_diagnostics", serialized);
+        std::ofstream evidence(obsnum_dir_name+"raw/kids_diagnostics.yaml");
+        evidence << serialized;
+        if (!evidence) throw std::runtime_error("Cannot write KIDs map diagnostics");
+    }
+
 
     // add obsnum
     netCDF::NcVar obsnum_v = fo.addVar("obsnum",netCDF::ncInt);
@@ -2357,8 +2413,12 @@ void Engine::write_stats() {
 
     // add apt table
     for (auto const& x: calib.apt) {
-        netCDF::NcVar apt_v = fo.addVar("apt_" + x.first,netCDF::ncDouble, n_dets_dim);
-        apt_v.putVar(x.second.data());
+        netCDF::NcVar apt_v = fo.addVar("apt_" + x.first, ((x.first=="uid" && !calib.detector_uids.empty()) || (x.first=="uid_ref" && !calib.detector_uid_refs.empty())) ? netCDF::NcType(netCDF::ncInt64) : netCDF::NcType(netCDF::ncDouble), n_dets_dim);
+        const auto &typed_ids=x.first=="uid_ref"?calib.detector_uid_refs:calib.detector_uids;
+        if ((x.first=="uid" || x.first=="uid_ref") && !typed_ids.empty()) {
+            std::vector<long long> ids(typed_ids.begin(),typed_ids.end());
+            apt_v.putVar(ids.data());
+        } else apt_v.putVar(x.second.data());
         apt_v.putAtt("units",calib.apt_header_units[x.first]);
     }
 

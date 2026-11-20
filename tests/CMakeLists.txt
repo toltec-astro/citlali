@@ -1,7 +1,7 @@
 find_package(GTest CONFIG REQUIRED)
 
 include(GoogleTest)
-set(_citlali_test_names gauss_models)
+set(_citlali_test_names gauss_models model_stubs joint_mapmaking)
 if(CITLALI_HAS_REAL_TEST_DATA)
     list(APPEND _citlali_test_names kidsproc)
 endif()

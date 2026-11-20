@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tula/algorithm/ei_stats.h>
+#include <kids/reduce/timestream.h>
 
 #include <citlali/core/timestream/timestream.h>
 
@@ -359,6 +360,17 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
         in.status.despiked = true;
     }
 
+    // Reject filter support that contains a failed KIDs sample; zero padding is
+    // only a numerical placeholder and must never acquire map weight.
+    if (run_tod_filter && in.kids.samples.contains("kids_sample_flag")) {
+        const auto &flags = in.kids.samples.at("kids_sample_flag");
+        for (Eigen::Index c=0;c<flags.cols();++c) for (Eigen::Index s=0;s<flags.rows();++s)
+            if (static_cast<int>(flags(s,c)) & ~static_cast<int>(kids::reduce::condition_high)) {
+                const auto first=std::max<Eigen::Index>(0,s-filter.n_terms);
+                const auto last=std::min<Eigen::Index>(flags.rows(),s+filter.n_terms+1);
+                in.flags.data.block(first,c,last-first,1).setOnes();
+            }
+    }
     // timestream filtering
     if (run_tod_filter) {
         logger->debug("convolving signal with tod filter");
@@ -460,6 +472,7 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
         }
     }
 
+    out.kids = in.kids.select(si, sl, run_downsample ? downsampler.factor : 1);
     // copy scan indices
     out.scan_indices.data = in.scan_indices.data;
     // copy scan index

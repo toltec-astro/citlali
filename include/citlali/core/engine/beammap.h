@@ -343,11 +343,11 @@ void Beammap::timestream_pipeline(KidsProc &kidsproc, RawObs &rawobs) {
 
                 // get raw tod from files
                 if (!interp_over_gaps) {
-                    rtcdata.scans.data = kidsproc.populate_rtc(scan_rawobs, sl, calib.n_dets, tod_type);
+                    rtcdata.scans.data = kidsproc.populate_rtc(scan_rawobs, sl, calib.n_dets, tod_type, calib, rtcdata);
                 }
                 else {
                     rtcdata.scans.data = kidsproc.populate_rtc_gaps(scan_rawobs, t_common, nw_times, masks, scan, 1 / (2 * telescope.fsmp),
-                                                                telescope.scan_indices, sl, calib.n_dets, tod_type);
+                                                                telescope.scan_indices, sl, calib.n_dets, tod_type, calib, rtcdata);
                 }
 
                 // increment scan
@@ -396,8 +396,7 @@ auto Beammap::run_timestream(KidsProc &kidsproc) {
         }
 
         // set up flags
-        rtcdata.flags.data.resize(rtcdata.scans.data.rows(), rtcdata.scans.data.cols());
-        rtcdata.flags.data.setConstant(0);
+        // KIDs recovery has already initialized the per-sample map mask.
 
         if (interp_over_gaps) {
             int i = 0;
@@ -433,6 +432,7 @@ auto Beammap::run_timestream(KidsProc &kidsproc) {
         // run rtcproc
         logger->info("raw time chunk processing for scan {}", rtcdata.index.data + 1);
         auto map_indices = rtcproc.run(rtcdata, ptcdata, calib, telescope, omb.pixel_size_rad, map_grouping);
+        record_kids_diagnostics(ptcdata);
 
         if (map_grouping!="detector") {
             // remove flagged detectors

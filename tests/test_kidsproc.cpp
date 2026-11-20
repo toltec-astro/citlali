@@ -26,27 +26,7 @@ void ensure_citlali_logger()
     }
 }
 
-template <typename Lhs, typename Rhs>
-void expect_same_samples(const Eigen::DenseBase<Lhs> &lhs,
-                         const Eigen::DenseBase<Rhs> &rhs)
-{
-    ASSERT_EQ(lhs.rows(), rhs.rows());
-    ASSERT_EQ(lhs.cols(), rhs.cols());
-    for (Eigen::Index row = 0; row < lhs.rows(); ++row) {
-        for (Eigen::Index col = 0; col < lhs.cols(); ++col) {
-            const auto lhs_value = lhs(row, col);
-            const auto rhs_value = rhs(row, col);
-            if (std::isnan(lhs_value) || std::isnan(rhs_value)) {
-                EXPECT_TRUE(std::isnan(lhs_value));
-                EXPECT_TRUE(std::isnan(rhs_value));
-            } else {
-                EXPECT_DOUBLE_EQ(lhs_value, rhs_value);
-            }
-        }
-    }
-}
-
-TEST(KidsDataProc, PreservesReaderSliceAndSolverBehavior)
+TEST(KidsDataProc, PreservesReaderSliceAndRejectsMissingNormalization)
 {
     if (std::getenv("TOLTECA_TEST_DATA_ROOT") == nullptr) {
         GTEST_SKIP()
@@ -74,7 +54,12 @@ TEST(KidsDataProc, PreservesReaderSliceAndSolverBehavior)
     const auto adapted = processor.load_data_item(item, slice);
     const auto direct = kids::toltec::read_raw_timestream_slice(
         path, kids::toltec::SampleSlice{0, 3, 1});
-    EXPECT_EQ(adapted.meta.pformat(), direct.meta.pformat());
+    auto expected_meta = direct.meta;
+    expected_meta.set("citlali_network", 0);
+    expected_meta.set("model_params_file", std::string{});
+    expected_meta.set("model_params_nc", path.string());
+    expected_meta.set("model_stubs", std::string{"[]"});
+    EXPECT_EQ(adapted.meta.pformat(), expected_meta.pformat());
     EXPECT_TRUE(adapted.is.data.isApprox(direct.is.data));
     EXPECT_TRUE(adapted.qs.data.isApprox(direct.qs.data));
     EXPECT_TRUE(
@@ -85,15 +70,20 @@ TEST(KidsDataProc, PreservesReaderSliceAndSolverBehavior)
         adapted.wcs.tone_axis.row_labels.labels(),
         direct.wcs.tone_axis.row_labels.labels());
 
-    const auto adapted_result = processor.reduce_data_item(item, slice);
-    const auto direct_result = processor.solver()(direct);
-    expect_same_samples(
-        adapted_result.data_out.xs.data, direct_result.data_out.xs.data);
-    expect_same_samples(
-        adapted_result.data_out.rs.data, direct_result.data_out.rs.data);
-    EXPECT_EQ(
-        adapted_result.data_out.meta.pformat(),
-        direct_result.data_out.meta.pformat());
+    // This historical fixture has no calibration accumulation length. Both
+    // entry points must reject it, rather than assume a normalization divisor.
+    auto check_normalization = [](auto solve) {
+        try {
+            solve();
+            FAIL() << "Missing calibration normalization was accepted";
+        } catch (const kids::reduce::Error &error) {
+            EXPECT_EQ(error.code(), kids::reduce::ErrorCode::normalization);
+        }
+    };
+    check_normalization([&] { processor.reduce_data_item(item, slice); });
+    check_normalization([&] {
+        processor.solver()(direct, KidsDataProc::Solver::Config{{"model_params_nc", path.string()}});
+    });
 }
 
 } // namespace
