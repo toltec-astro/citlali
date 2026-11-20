@@ -156,3 +156,69 @@ TEST(KidsModelStubs, StandaloneAndCitlaliUseIdenticalCalibration) {
     EXPECT_EQ(nc_close(file), NC_NOERR);
   }
 }
+
+namespace {
+void expect_same_report(const YAML::Node &actual, const YAML::Node &expected) {
+  ASSERT_EQ(actual.Type(),expected.Type());
+  if (expected.IsMap()) {
+    ASSERT_EQ(actual.size(),expected.size());
+    for (const auto &item:expected) {
+      const auto key=item.first.as<std::string>();
+      SCOPED_TRACE(key); expect_same_report(actual[key],item.second);
+    }
+  } else if (expected.IsSequence()) {
+    ASSERT_EQ(actual.size(),expected.size());
+    for (std::size_t k=0;k<expected.size();++k) expect_same_report(actual[k],expected[k]);
+  } else if (expected.IsScalar()) {
+    double a,b;
+    if (YAML::convert<double>::decode(actual,a) && YAML::convert<double>::decode(expected,b)) EXPECT_EQ(a,b);
+    else EXPECT_EQ(actual.as<std::string>(),expected.as<std::string>());
+  }
+}
+}
+
+TEST(KidsModelStubs, CommonNonlinearReportUsesNativeSolvingWithoutLoss) {
+  const char *manifest = std::getenv("TOLTECA_COMMON_MODEL_MANIFEST");
+  if (!manifest) GTEST_SKIP() << "Set TOLTECA_COMMON_MODEL_MANIFEST to nonlinear report evidence";
+  if (!spdlog::get("citlali_logger")) spdlog::stdout_color_mt("citlali_logger");
+  for (const auto &entry:YAML::LoadFile(manifest)["cases"]) {
+    YAML::Node config;
+    config["meta"]["interface"]="toltec0";
+    config["filepath"]=entry["source"];
+    config["stubs"][0]["filepath"]=entry["stub"];
+    config["stubs"][0]["mode"]="override";
+    auto item=RawObs::DataItem::from_config(tula::config::YamlConfig::from_str(YAML::Dump(config)));
+    auto processor=KidsDataProc::from_config(tula::config::YamlConfig::from_str("solver:\n  parallel_policy: seq\n"));
+    auto count=entry["samples"].as<int>();
+    auto actual=processor.reduce_data_item(item,{0,count,1});
+    ASSERT_EQ(actual.joint.size(),1);
+    const auto &group=actual.joint.front();
+    expect_same_report(YAML::Load(group.calibration.report_model),entry["model_report"]);
+    EXPECT_TRUE((group.calibration.model.b.array()>0).any());
+    auto raw=kids::toltec::read_raw_timestream_slice(entry["source"].as<std::string>(),{0,count,1});
+    auto expected=processor.solver()(raw,kids::TimeStreamSolver::Config{
+       {"model_params_nc",entry["source"].as<std::string>()},
+       {"stubs",item.stubs_yaml()}});
+    ASSERT_EQ(expected.joint.size(),1);
+    auto builtin_raw=kids::toltec::read_raw_timestream_slice(entry["builtin"].as<std::string>(),{0,count,1});
+    const auto builtin=processor.solver()(builtin_raw);
+    ASSERT_EQ(builtin.joint.size(),1);
+    expect_same_report(YAML::Load(builtin.joint[0].calibration.report_model),entry["model_report"]);
+    for (Eigen::Index s=0;s<group.r.rows();++s) {
+      EXPECT_EQ(group.flags(s),builtin.joint[0].flags(s));
+      EXPECT_EQ(group.flags(s),expected.joint[0].flags(s));
+      // The measured application may reject a calibration. Preserve failure,
+      // with no independent-row or zero-nonlinearity substitution.
+      const auto py_flag=entry["flags"][s].as<int>();
+      EXPECT_EQ(group.flags(s),py_flag);
+      for (Eigen::Index j=0;j<group.r.cols();++j) {
+        if (std::isnan(expected.joint[0].r(s,j))) EXPECT_TRUE(std::isnan(group.r(s,j)));
+        else EXPECT_EQ(group.r(s,j),expected.joint[0].r(s,j));
+        if (py_flag==0) {
+          EXPECT_NEAR(group.fr(s,j),entry["fr"][s][j].as<double>(),.02);
+          EXPECT_NEAR(group.r(s,j),entry["r"][s][j].as<double>(),1e-10);
+        } else EXPECT_TRUE(std::isnan(group.r(s,j)));
+      }
+    }
+  }
+}

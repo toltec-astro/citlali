@@ -43,3 +43,17 @@ These checks qualify model consumption. A pointing comparison additionally
 requires the affected observation, raw calibration, APT, pointing corrections
 and the same scientific settings. Passing library tests does not establish the
 cause of an observed pointing discrepancy.
+
+## Nonlinear model consumption
+
+Full nonlinear joint reports are consumed through Kidscpp's common ECSV/stub
+reader. Citlali does not serialize or approximate them separately. Grouped
+solving preserves the full gain, nonlinear drive and branch, resonator identity,
+and ambiguity flags. A successful fit or full-rank Jacobian does not guarantee
+unique timestream solutions; ambiguous samples remain masked.
+
+`TOLTECA_COMMON_MODEL_MANIFEST` enables `CommonNonlinearReportUsesNativeSolvingWithoutLoss`.
+Its cases provide the raw `source`, selected `stub`, sample count, complete
+`model_report`, and Python `fr`, `r`, `flags` arrays. The test compares the actual
+Citlali data-item path with direct native solving and checks Python sample
+validity. Controlled real-fit trajectories are checked separately in Tolteca.
