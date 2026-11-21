@@ -193,6 +193,14 @@ TEST(KidsModelStubs, CommonNonlinearReportUsesNativeSolvingWithoutLoss) {
     auto actual=processor.reduce_data_item(item,{0,count,1});
     ASSERT_EQ(actual.joint.size(),1);
     const auto &group=actual.joint.front();
+    EXPECT_EQ(group.state_step_max,.25);
+    EXPECT_EQ(actual.data_out.meta.get_str("joint_branch_selection"),"sweep_continuity");
+    // A stricter declared motion limit must reach the production native solver.
+    auto restricted=KidsDataProc::from_config(tula::config::YamlConfig::from_str(
+        "solver:\n  parallel_policy: seq\n  joint_state_step_max: 0.1\n"));
+    auto rejected=restricted.reduce_data_item(item,{0,1,1});
+    EXPECT_EQ(rejected.joint.front().flags(0),kids::reduce::outside_domain);
+    EXPECT_TRUE(rejected.joint.front().r.array().isNaN().all());
     expect_same_report(YAML::Load(group.calibration.report_model),entry["model_report"]);
     EXPECT_TRUE((group.calibration.model.b.array()>0).any());
     auto raw=kids::toltec::read_raw_timestream_slice(entry["source"].as<std::string>(),{0,count,1});

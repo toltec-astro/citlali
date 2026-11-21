@@ -57,3 +57,21 @@ Its cases provide the raw `source`, selected `stub`, sample count, complete
 `model_report`, and Python `fr`, `r`, `flags` arrays. The test compares the actual
 Citlali data-item path with direct native solving and checks Python sample
 validity. Controlled real-fit trajectories are checked separately in Tolteca.
+
+## Sweep-anchored solving
+
+Kidscpp now selects a coupled group's initial solution near the fitted sweep
+state and tracks subsequent samples from the last accepted state. Every sample
+is checked against independent starts. Multiple admissible solutions remain
+flagged. The default component-wise motion limit is 0.25 in reference loss and
+full-linewidth coordinates; it is an explicit assumption about detector motion.
+
+Citlali starts each independently processed scan segment at the sweep anchor.
+Within a segment, packet-counter gaps and nonfinite samples discard continuity.
+The recovery metadata records the branch-selection policy and motion limit.
+Parallel segments do not share mutable state. Passing these checks does not
+repair a poor calibration model. See the coordinated model-report specification
+for the complete policy and the local 145609 measured-stream parity test.
+
+Set `kids.solver.joint_state_step_max` in the Citlali configuration to override
+the default limit. The saved recovery metadata retains the effective value.

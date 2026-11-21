@@ -155,6 +155,8 @@ inline KidsProjection project_kids(const kids::TimeStreamSolverResult &result,
       out.diagnostics.samples.at("kids_condition").col(i) = g.sample_condition;
       out.diagnostics.samples.at("kids_residual_norm").col(i) = g.residual_norm;
       auto diag = out.diagnostics.metadata["recovery"][gid];
+      diag["branch_selection"] = "sweep_continuity";
+      diag["state_step_max"] = g.state_step_max;
       diag["rank"] = g.rank;
       diag["condition"] = g.condition;
       diag["fit_flag"] = cal.fit_flag;

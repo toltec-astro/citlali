@@ -30,7 +30,11 @@ struct KidsDataProc : ConfigMapper<KidsDataProc> {
           m_solver{Solver::Config{
               {"exmode", this->config().get_str(std::tuple{"solver", "parallel_policy"})},
               {"extra_output", false},
-          }} {}
+          }} {
+        const auto key=std::tuple{"solver", "joint_state_step_max"};
+        if (this->config().has(key))
+            m_solver.config.set("joint_state_step_max", this->config().get_typed<double>(key));
+    }
 
     static auto check_config(const config_t &config)
         -> std::optional<std::string> {
