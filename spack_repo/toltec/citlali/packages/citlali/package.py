@@ -27,6 +27,7 @@ class Citlali(CMakePackage):
     )
 
     depends_on("cmake@3.25:", type="build")
+    depends_on("c", type="build")
     depends_on("cxx", type="build")
     depends_on("pkgconf", type="build")
     depends_on("tula-cmake@3.2:3", type="build")
