@@ -29,24 +29,24 @@ class Citlali(CMakePackage):
     depends_on("cmake@3.25:", type="build")
     depends_on("cxx", type="build")
     depends_on("pkgconf", type="build")
-    depends_on("tula-cmake@3.2.0", type="build")
-    depends_on("kidscpp@3.1.0+openmp", when="+openmp", type=("build", "link"))
-    depends_on("kidscpp@3.1.0~openmp", when="~openmp", type=("build", "link"))
+    depends_on("tula-cmake@3.2:3", type="build")
+    depends_on("kidscpp@3.1:3+openmp", when="+openmp", type=("build", "link"))
+    depends_on("kidscpp@3.1:3~openmp", when="~openmp", type=("build", "link"))
     depends_on(
-        "tula@3.1.0+ecsv+netcdf+enum+cli+grppi+openmp",
+        "tula@3.1:3+ecsv+netcdf+enum+cli+grppi+openmp",
         when="+openmp",
         type=("build", "link"),
     )
     depends_on(
-        "tula@3.1.0+ecsv+netcdf+enum+cli+grppi~openmp",
+        "tula@3.1:3+ecsv+netcdf+enum+cli+grppi~openmp",
         when="~openmp",
         type=("build", "link"),
     )
-    depends_on("ceres-solver@2.2.0", type=("build", "link"))
-    depends_on("boost@1.83.0", type=("build", "link"))
-    depends_on("spectra@1.0.1", type=("build", "link"))
-    depends_on("fftw@3.3.10", type=("build", "link"))
-    depends_on("tula-ccfits@1.0.0", type=("build", "link"))
+    depends_on("ceres-solver@2.2.0:2", type=("build", "link"))
+    depends_on("boost@1.83.0:", type=("build", "link"))
+    depends_on("spectra@1.0.1:", type=("build", "link"))
+    depends_on("fftw@3.3.10:", type=("build", "link"))
+    depends_on("tula-ccfits@1.0:1", type=("build", "link"))
     depends_on("googletest@1.14:~shared", type=("build", "test"))
 
     def cmake_args(self) -> list[str]:
