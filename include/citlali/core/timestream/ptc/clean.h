@@ -9,6 +9,27 @@
 
 namespace timestream {
 
+/// Pairwise covariance of already centered samples. Fewer than two shared
+/// valid samples provide no covariance estimate; keep that matrix entry zero.
+/// The PTC caller rejects entire channels with fewer than two valid samples.
+template <typename DerivedA, typename DerivedB, typename DerivedC>
+Eigen::MatrixXd masked_covariance(const Eigen::DenseBase<DerivedA> &scans,
+                                 const Eigen::DenseBase<DerivedB> &flags,
+                                 const Eigen::DenseBase<DerivedC> &apt_flags) {
+    Eigen::MatrixXd valid = (!flags.derived().array()).template cast<double>();
+    for (Eigen::Index i=0; i<scans.cols(); ++i)
+        if (apt_flags.derived()(i)!=0) valid.col(i).setZero();
+    // Select rather than multiply: a masked NaN must not contaminate neighbors.
+    Eigen::MatrixXd samples = (valid.array()!=0).select(scans.derived(), 0.);
+    if (!samples.allFinite())
+        throw std::runtime_error("PCA received an unflagged nonfinite sample");
+    Eigen::MatrixXd counts = valid.adjoint() * valid;
+    Eigen::MatrixXd cov = samples.adjoint() * samples;
+    for (Eigen::Index i=0; i<cov.size(); ++i)
+        cov(i) = counts(i)>=2 ? cov(i)/(counts(i)-1) : 0.;
+    return cov;
+}
+
 class Cleaner {
 public:
     // get logger
@@ -126,32 +147,8 @@ template <Cleaner::EigenSolverBackend backend, typename DerivedA, typename Deriv
 auto Cleaner::calc_eig_values(const Eigen::DenseBase<DerivedA> &scans, const Eigen::DenseBase<DerivedB> &flags,
                               Eigen::DenseBase<DerivedC> &apt_flags, const Eigen::Index group_n_eig) {
 
-    // dimensions
-    Eigen::Index n_dets = scans.cols();
-
-    // make copy of flags
-    Eigen::MatrixXd f = abs(flags.derived().template cast<double> ().array() - 1);
-
-    // zero out flagged detectors in apt table.  we need to do this because we want
-    // to make maps of all detectors when in detector mode so the timestreams cannot
-    // be completely flagged.
-    for (Eigen::Index i=0; i<n_dets; i++) {
-        if (apt_flags.derived()(i)!=0) {
-            f.col(i).setZero();
-        }
-    }
-
-    // container for covariance matrix
-    Eigen::MatrixXd pca_cov(n_dets, n_dets);
-
-    // number of unflagged samples
-    auto denom = (f.adjoint() * f).array() - 1;
-
-    // multiply scans by flags to remove flagged signal
-    auto det = (scans.derived().array()*f.array()).matrix();
-
-    // calculate the covariance matrix
-    pca_cov.noalias() = ((det.adjoint() * det).array() / denom.array()).matrix();
+    const Eigen::Index n_dets = scans.cols();
+    Eigen::MatrixXd pca_cov = masked_covariance(scans, flags, apt_flags);
 
     /*Eigen::VectorXd avg_corrs(n_dets);
     avg_corrs.setZero();

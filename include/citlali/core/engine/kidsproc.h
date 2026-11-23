@@ -237,8 +237,10 @@ auto KidsDataProc::populate_rtc(loaded_t &loaded, const int n_pts, const int n_d
     rtc.kids.allocate(n_pts, n_det);
     rtc.kids.metadata["schema"]="kids.map_readout/1";
     for (auto &raw : loaded) {
-        auto result = this->solver()(raw, model_config(raw));
         int nw=raw.meta.template get_typed<int>("citlali_network");
+        auto options = model_config(raw);
+        options.set("joint_output", engine::readout_network(calib, nw).IsMap());
+        auto result = this->solver()(raw, options);
         auto projected=engine::project_kids(result,raw,calib,nw,data_type);
         auto [start,end]=calib.nw_limits.at(nw);
         if (projected.data.rows()!=n_pts) throw std::runtime_error("KIDs sample count differs from RTC");
@@ -321,8 +323,10 @@ auto KidsDataProc::populate_rtc_gaps(LoadedType &loaded, Eigen::DenseBase<Derive
     const double t0=t_common(scan_indices(2,scan)), t1=t_common(scan_indices(3,scan));
     Eigen::Index j=0;
     for (auto &raw:loaded) {
-        auto result=this->solver()(raw,model_config(raw));
         int nw=raw.meta.template get_typed<int>("citlali_network");
+        auto options = model_config(raw);
+        options.set("joint_output", engine::readout_network(calib, nw).IsMap());
+        auto result=this->solver()(raw,options);
         auto projected=engine::project_kids(result,raw,calib,nw,data_type);
         const auto [start,end]=calib.nw_limits.at(nw);
         Eigen::Index first=0;

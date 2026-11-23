@@ -173,6 +173,19 @@ template <class calib_type>
 void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKind::PTC, Eigen::MatrixXd> &out,
                   calib_type &calib, std::string pixel_axes, std::string map_grouping) {
 
+    // Covariance and variance require at least two valid samples. Such a
+    // channel has no estimable fluctuation in this chunk and gets no map weight.
+    Eigen::Index undersampled = 0;
+    for (Eigen::Index i=0; i<in.flags.data.cols(); ++i) {
+        const auto count = (!in.flags.data.col(i).array()).count();
+        if (count == 1) {
+            in.flags.data.col(i).setOnes();
+            ++undersampled;
+        }
+    }
+    if (undersampled)
+        logger->warn("flagged {} channel(s) with fewer than two valid samples before PCA", undersampled);
+
     // subtract mean from data and kernel
     subtract_mean(in);
 
