@@ -282,7 +282,10 @@ void TimeOrderedDataProc<EngineType>::get_tone_freqs_from_files(const RawObs &ra
         // not by a distance veto on the coordinate probes.
         engine().calib.apt["duplicate_tone"].setZero(engine().calib.n_dets);
         for (const auto &[nw, limits] : engine().calib.nw_limits) {
-            if (engine::readout_network(engine().calib,nw).IsMap()) continue;
+            if (engine::readout_network(engine().calib,nw).IsMap()) {
+                engine::set_mixed_tone_flags(engine().calib,nw,tone_freqs[nw].col(0),engine().rtcproc.delta_f_min_Hz);
+                continue;
+            }
             const auto [start,end]=limits;
             if (tone_freqs[nw].size()!=end-start) throw std::runtime_error("APT channel count differs from acquired tones");
             engine().calib.apt["tone_freq"].segment(start,end-start)=tone_freqs[nw].col(0);

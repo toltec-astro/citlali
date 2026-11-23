@@ -247,7 +247,7 @@ auto KidsDataProc::populate_rtc(loaded_t &loaded, const int n_pts, const int n_d
     for (auto &raw : loaded) {
         int nw=raw.meta.template get_typed<int>("citlali_network");
         auto options = model_config(raw);
-        options.set("joint_output", engine::readout_network(calib, nw).IsMap());
+        engine::select_readout_groups(options, calib, nw);
         auto result = this->solver()(raw, options);
         auto projected=engine::project_kids(result,raw,calib,nw,data_type,acceptance);
         auto [start,end]=calib.nw_limits.at(nw);
@@ -335,7 +335,7 @@ auto KidsDataProc::populate_rtc_gaps(LoadedType &loaded, Eigen::DenseBase<Derive
     for (auto &raw:loaded) {
         int nw=raw.meta.template get_typed<int>("citlali_network");
         auto options = model_config(raw);
-        options.set("joint_output", engine::readout_network(calib, nw).IsMap());
+        engine::select_readout_groups(options, calib, nw);
         auto result=this->solver()(raw,options);
         auto projected=engine::project_kids(result,raw,calib,nw,data_type,acceptance);
         const auto [start,end]=calib.nw_limits.at(nw);

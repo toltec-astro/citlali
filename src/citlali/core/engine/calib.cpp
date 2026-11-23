@@ -21,6 +21,8 @@ void Calib::get_apt(const std::string &filepath, std::vector<std::string> &raw_f
             throw std::runtime_error("Invalid joint APT binding or noninteger detector UIDs");
     }
     if (kids_readout.IsMap()) for (auto network : kids_readout["networks"]) {
+        if (network["channel_rows"]) for (auto row:network["channel_rows"])
+            row["uid"].SetTag("tag:yaml.org,2002:str");
         for (auto row : network["rows"]) for (const char *name : {"uid", "group_id", "resonator_id"})
             row[name].SetTag("tag:yaml.org,2002:str");
         for (auto group : network["groups"]) {

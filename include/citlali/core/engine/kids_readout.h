@@ -20,6 +20,45 @@ inline YAML::Node readout_network(const Calib &calib, int nw) {
   return {};
 }
 
+/// Request only components declared by the APT; retain complete calibration.
+inline void select_readout_groups(kids::TimeStreamSolver::Config &options,
+                                  const Calib &calib, int nw) {
+  auto network=readout_network(calib,nw);
+  std::set<std::string> ids;
+  if (network.IsMap()) for (const auto &row:network["rows"])
+    ids.insert(row["group_id"].as<std::string>());
+  options.set("joint_output", !ids.empty());
+  if (!ids.empty()) {
+    YAML::Node selected(YAML::NodeType::Sequence);
+    for (const auto &id:ids) selected.push_back(id);
+    options.set("joint_groups", YAML::Dump(selected));
+  }
+}
+
+/// Keep legacy proximity flags on scalar rows within a mixed readout.
+/// Joint components are governed by the complete group's recovery diagnostics.
+inline void set_mixed_tone_flags(Calib &calib, int nw,
+                                 const Eigen::VectorXd &acquired, double minimum) {
+  auto network=readout_network(calib,nw);
+  if (!network.IsMap()) throw std::runtime_error("Mixed tone flags require a readout binding");
+  const auto [start,end]=calib.nw_limits.at(nw);
+  calib.apt["duplicate_tone"].segment(start,end-start).setZero();
+  if (!network["channel_rows"]) return;
+  for(auto row:network["channel_rows"]) {
+    auto local=row["apt_row"].as<Eigen::Index>();
+    auto channel=row["channel"].as<Eigen::Index>();
+    if(local<0 || local>=end-start || channel<0 || channel>=acquired.size() ||
+       calib.detector_uids.at(start+local)!=row["uid"].as<std::int64_t>())
+      throw std::runtime_error("Mixed scalar frequency binding differs from APT/acquisition");
+    auto index=start+local;
+    calib.apt["tone_freq"](index)=acquired(channel);
+    double distance=std::numeric_limits<double>::infinity();
+    if(channel>0) distance=std::min(distance,std::abs(acquired(channel)-acquired(channel-1)));
+    if(channel+1<acquired.size()) distance=std::min(distance,std::abs(acquired(channel+1)-acquired(channel)));
+    calib.apt["duplicate_tone"](index)=distance<minimum;
+  }
+}
+
 /// Reject stale APT bindings even when a different calibration reused local
 /// labels.
 inline void check_joint_calibration(const YAML::Node &saved,
@@ -90,30 +129,44 @@ inline KidsProjection project_kids(const kids::TimeStreamSolverResult &result,
     throw std::runtime_error(
         "Joint detector APT requires rs or xs; raw IQ is channel-indexed");
   std::map<std::int64_t, YAML::Node> rows;
+  std::map<Eigen::Index, kids::reduce::Index> channel_rows;
   if (joint) {
     for (const auto &row : network["rows"])
       if (!rows.emplace(row["uid"].as<std::int64_t>(), row).second)
         throw std::runtime_error(
             "Duplicate detector UID in joint readout binding");
-    if (rows.size() != static_cast<std::size_t>(count))
+    if (network["channel_rows"]) for (const auto &row:network["channel_rows"]) {
+      auto uid=row["uid"].as<std::int64_t>();
+      auto index=row["apt_row"].as<Eigen::Index>();
+      if (index<0 || index>=count || calib.detector_uids.at(start+index)!=uid)
+        throw std::runtime_error("Scalar APT row or recorded UID differs");
+      if (rows.contains(uid) || !channel_rows.emplace(index,row["channel"].as<kids::reduce::Index>()).second)
+        throw std::runtime_error("Duplicate APT row across scalar and component bindings");
+    }
+    if (rows.size()+channel_rows.size() != static_cast<std::size_t>(count))
       throw std::runtime_error("Joint readout UID coverage differs from APT");
   }
   std::set<std::pair<std::string, std::string>> seen;
   for (Eigen::Index i = 0; i < count; ++i) {
     auto &flags = out.diagnostics.samples.at("kids_sample_flag");
-    if (!joint) {
+    if (!joint || channel_rows.contains(i)) {
+      const auto channel = joint ? channel_rows.at(i) : i;
+      auto position=std::find(result.calibration.channels.begin(),result.calibration.channels.end(),channel);
+      if (position==result.calibration.channels.end())
+        throw std::runtime_error("APT scalar channel absent from calibration");
+      const auto column=position-result.calibration.channels.begin();
       if (type == "rs")
-        out.data.col(i) = result.data_out.rs.data.col(i);
+        out.data.col(i) = result.data_out.rs.data.col(column);
       else if (type == "xs")
-        out.data.col(i) = result.data_out.xs.data.col(i);
+        out.data.col(i) = result.data_out.xs.data.col(column);
       else if (type == "is")
-        out.data.col(i) = raw.is().col(i);
+        out.data.col(i) = raw.is().col(column);
       else if (type == "qs")
-        out.data.col(i) = raw.qs().col(i);
+        out.data.col(i) = raw.qs().col(column);
       else
         throw std::runtime_error("Unknown KIDs timestream quantity");
       if (type == "rs" || type == "xs")
-        flags.col(i) = result.flags.col(i).cast<double>();
+        flags.col(i) = result.flags.col(column).cast<double>();
     } else {
       auto row = rows.at(calib.detector_uids.at(start + i));
       const auto gid = row["group_id"].as<std::string>(),
