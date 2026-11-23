@@ -73,7 +73,7 @@ inline void check_joint_calibration(const YAML::Node &saved,
 inline KidsProjection project_kids(const kids::TimeStreamSolverResult &result,
                                    const kids::toltec::RawTimeStream &raw,
                                    const Calib &calib, int nw,
-                                   const std::string &type) {
+                                   const std::string &type, kids::reduce::SampleAcceptance acceptance=kids::reduce::SampleAcceptance::physical) {
   const auto [start, end] = calib.nw_limits.at(nw);
   const auto count = end - start, samples = result.data_out.rs.data.rows();
   KidsProjection out;
@@ -173,11 +173,11 @@ inline KidsProjection project_kids(const kids::TimeStreamSolverResult &result,
       }
     }
     for (Eigen::Index s = 0; s < samples; ++s) {
-      // Only bit 32 is a warning. Every other sample flag prohibits map use.
+      // Diagnostics remain intact; acceptance changes only finite policy violations.
       if (!std::isfinite(out.data(s, i)) &&
-          !(static_cast<int>(flags(s, i)) & ~static_cast<int>(kids::reduce::condition_high)))
+          !(static_cast<int>(flags(s, i)) & kids::reduce::sample_exclusion_mask(acceptance)))
         flags(s, i) = static_cast<int>(flags(s, i)) | 4;
-      out.mask(s, i) = (static_cast<int>(flags(s, i)) & ~static_cast<int>(kids::reduce::condition_high)) != 0 ||
+      out.mask(s, i) = !std::isfinite(out.data(s,i)) || (static_cast<int>(flags(s, i)) & kids::reduce::sample_exclusion_mask(acceptance)) != 0 ||
                        calib.apt.at("flag")(start + i) != 0;
       if (out.mask(s, i))
         out.data(s, i) = 0.;

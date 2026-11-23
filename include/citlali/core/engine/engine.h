@@ -212,7 +212,8 @@ public:
             unsigned bits=0;std::size_t excluded=0;
             for (Eigen::Index t=0;t<flags.rows();++t) {
                 unsigned value=static_cast<unsigned>(flags(t,c));bits|=value;
-                if (value & ~static_cast<unsigned>(kids::reduce::condition_high)) ++excluded;
+                if (value & (data.kids.metadata["map_exclusion_mask"]
+                    ? data.kids.metadata["map_exclusion_mask"].template as<unsigned>() : 65503U)) ++excluded;
             }
             row["samples"]=flags.rows();row["recovery_excluded"]=excluded;
             row["sample_flag_union"]=bits;

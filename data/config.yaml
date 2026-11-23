@@ -35,6 +35,10 @@ interface_sync_offset: # manual timing offsets for each nw/hwpr (in seconds)
   - hwpr: 0
 kids: # KIDs timestream solving parameters
   solver:
+    # physical: reject finite physical-domain/stability violations.
+    # numerical: retain finite algebraic results; always retain diagnostics.
+    # Failed joint recovery, invalid models and nonfinite values remain rejected.
+    sample_acceptance: physical
     # Allowed motion from the sweep or last accepted joint state:
     # dr/r_reference and dfr/(2*r_reference*f_reference).
     joint_state_step_max: 0.25

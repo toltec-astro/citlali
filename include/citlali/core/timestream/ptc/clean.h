@@ -2,6 +2,7 @@
 
 #include <string>
 #include <Eigen/Core>
+#include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Spectra/SymEigsSolver.h>
 
@@ -275,9 +276,33 @@ auto Cleaner::remove_eig_values(const Eigen::DenseBase<DerivedA> &scans, const E
 
     logger->debug("removing {} largest eigenvalue(s)", limit_index);
 
-    // subtract out the desired eigenvectors
-    Eigen::MatrixXd proj = scans.derived() * evecs.derived().leftCols(limit_index);
-    cleaned_scans.derived().noalias() = scans.derived() - proj * evecs.derived().adjoint().topRows(limit_index);
+    // Estimate amplitudes only from observed values. Filled entries may be
+    // arbitrary without changing any valid output. Missing basis rows require
+    // a Gram correction; zeroing alone would shrink the removed amplitudes.
+    const Eigen::MatrixXd basis=evecs.derived().leftCols(limit_index);
+    Eigen::MatrixXd clean=scans.derived();
+    Eigen::Array<bool,Eigen::Dynamic,1> unsupported(scans.rows());
+    unsupported.setConstant(false);
+    if(!flags.derived().any()) {
+        cleaned_scans.derived()=clean-(clean*basis)*basis.transpose();
+        return unsupported;
+    }
+    for(Eigen::Index t=0;t<scans.rows();++t) {
+        Eigen::MatrixXd gram=Eigen::MatrixXd::Zero(limit_index,limit_index);
+        Eigen::VectorXd rhs=Eigen::VectorXd::Zero(limit_index);
+        for(Eigen::Index c=0;c<scans.cols();++c) if(!flags(t,c)) {
+            gram.noalias()+=basis.row(c).transpose()*basis.row(c);
+            rhs.noalias()+=basis.row(c).transpose()*scans(t,c);
+        }
+        if(limit_index==0) continue;
+        Eigen::LDLT<Eigen::MatrixXd> solve(gram);
+        if(solve.info()!=Eigen::Success || solve.vectorD().minCoeff()<1e-10) {
+            unsupported(t)=true; clean.row(t).setZero(); continue;
+        }
+        clean.row(t)-=(basis*solve.solve(rhs)).transpose();
+    }
+    cleaned_scans.derived()=clean;
+    return unsupported;
 }
 
 } // namespace timestream

@@ -47,7 +47,10 @@ struct KidsDiagnostics {
         var.putAtt("flag_meanings",
                    "nonfinite_input singular_response nonfinite_output "
                    "invalid_model recovery_failed condition_high outside_domain unstable_response");
-        var.putAtt("map_exclusion_mask", "65503; condition_high is a warning");
+        var.putAtt("map_exclusion_mask", metadata["map_exclusion_mask"]
+            ? std::to_string(metadata["map_exclusion_mask"].as<unsigned>()) : "65503");
+        var.putAtt("sample_acceptance", metadata["sample_acceptance"]
+            ? metadata["sample_acceptance"].as<std::string>() : "physical");
       }
       for (Eigen::Index i = 0; i < values.rows(); ++i) {
         Eigen::VectorXd row = values.row(i);

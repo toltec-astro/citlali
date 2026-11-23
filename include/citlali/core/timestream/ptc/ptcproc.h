@@ -277,8 +277,11 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                     }
 
                     // remove eigenvalues from the data and reconstruct the tod
-                    cleaner.remove_eig_values<timestream::Cleaner::SpectraBackend>(in_scans_block, masked_flags, evals, evecs, out_scans_block,
+                    const auto unsupported=cleaner.remove_eig_values<timestream::Cleaner::SpectraBackend>(in_scans_block, masked_flags, evals, evecs, out_scans_block,
                                                                                    cleaner.n_eig_to_cut[arr_index](indx));
+
+                    for(Eigen::Index t=0;t<n_pts;++t) if(unsupported(t))
+                        out.flags.data.block(t,start_index,1,n_dets).setOnes();
 
                     if (in.kernel.data.size()!=0) {
                         // check if any good flags

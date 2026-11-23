@@ -326,10 +326,16 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
     if (run_despike) {
         logger->debug("despiking");
         // despike data
+        const auto input_flags=in.flags.data;
         despiker.despike(in.scans.data, in.flags.data, calib.apt);
+        in.flags.data=(in.flags.data.array() || input_flags.array()).matrix();
 
+        in.status.despiked = true;
+    }
+    // Fill numerical gaps independently of optional spike detection.
+    if(in.flags.data.any()) {
         // we want to replace spikes on a per array or network basis
-        auto grp_limits = get_grouping(despiker.grouping, calib, in.scans.data.cols());
+        auto grp_limits = get_grouping("nw", calib, in.scans.data.cols());
 
         logger->debug("replacing spikes");
         for (auto const& [key, val] : grp_limits) {
@@ -354,23 +360,16 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                          Eigen::OuterStride<>(in_flags_ref.outerStride()));
 
             // replace spikes
-            despiker.replace_spikes(in_scans, in_flags, calib.apt, start_index);
+            despiker.replace_spikes(in_scans, in_flags, calib.apt, start_index,
+                static_cast<std::uint64_t>(in.index.data)*1000003+start_index);
         }
 
-        in.status.despiked = true;
     }
+    in.kids.metadata["gap_filling"]="network_baseline_noise/1";
+    in.kids.metadata["filled_samples_map_eligible"]=false;
 
-    // Reject filter support that contains a failed KIDs sample; zero padding is
-    // only a numerical placeholder and must never acquire map weight.
-    if (run_tod_filter && in.kids.samples.contains("kids_sample_flag")) {
-        const auto &flags = in.kids.samples.at("kids_sample_flag");
-        for (Eigen::Index c=0;c<flags.cols();++c) for (Eigen::Index s=0;s<flags.rows();++s)
-            if (static_cast<int>(flags(s,c)) & ~static_cast<int>(kids::reduce::condition_high)) {
-                const auto first=std::max<Eigen::Index>(0,s-filter.n_terms);
-                const auto last=std::min<Eigen::Index>(flags.rows(),s+filter.n_terms+1);
-                in.flags.data.block(first,c,last-first,1).setOnes();
-            }
-    }
+    // Preserve rejection through the entire FIR support; filling is numerical.
+    if(run_tod_filter) expand_filter_mask(in.flags.data, filter.n_terms);
     // timestream filtering
     if (run_tod_filter) {
         logger->debug("convolving signal with tod filter");

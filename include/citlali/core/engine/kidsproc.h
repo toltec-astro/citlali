@@ -31,6 +31,10 @@ struct KidsDataProc : ConfigMapper<KidsDataProc> {
               {"exmode", this->config().get_str(std::tuple{"solver", "parallel_policy"})},
               {"extra_output", false},
           }} {
+        const auto policy_key=std::tuple{"solver", "sample_acceptance"};
+        if(this->config().has(policy_key)) sample_acceptance=this->config().get_str(policy_key);
+        acceptance=kids::reduce::parse_sample_acceptance(sample_acceptance);
+        m_solver.config.set("sample_acceptance", sample_acceptance);
         const auto key=std::tuple{"solver", "joint_state_step_max"};
         if (this->config().has(key))
             m_solver.config.set("joint_state_step_max", this->config().get_typed<double>(key));
@@ -120,6 +124,8 @@ private:
         return {{"model_params_nc", data.meta.get_typed<std::string>("model_params_nc")},
                 {"stubs", data.meta.get_typed<std::string>("model_stubs")}};
     }
+    std::string sample_acceptance="physical";
+    kids::reduce::SampleAcceptance acceptance=kids::reduce::SampleAcceptance::physical;
     Solver m_solver;
 };
 
@@ -236,12 +242,14 @@ auto KidsDataProc::populate_rtc(loaded_t &loaded, const int n_pts, const int n_d
     rtc.flags.data.setOnes(n_pts, n_det);
     rtc.kids.allocate(n_pts, n_det);
     rtc.kids.metadata["schema"]="kids.map_readout/1";
+    rtc.kids.metadata["sample_acceptance"]=sample_acceptance;
+    rtc.kids.metadata["map_exclusion_mask"]=kids::reduce::sample_exclusion_mask(acceptance);
     for (auto &raw : loaded) {
         int nw=raw.meta.template get_typed<int>("citlali_network");
         auto options = model_config(raw);
         options.set("joint_output", engine::readout_network(calib, nw).IsMap());
         auto result = this->solver()(raw, options);
-        auto projected=engine::project_kids(result,raw,calib,nw,data_type);
+        auto projected=engine::project_kids(result,raw,calib,nw,data_type,acceptance);
         auto [start,end]=calib.nw_limits.at(nw);
         if (projected.data.rows()!=n_pts) throw std::runtime_error("KIDs sample count differs from RTC");
         data.middleCols(start,end-start)=projected.data;
@@ -319,6 +327,8 @@ auto KidsDataProc::populate_rtc_gaps(LoadedType &loaded, Eigen::DenseBase<Derive
     rtc.flags.data.setOnes(n_pts,n_det);
     rtc.kids.allocate(n_pts,n_det);
     rtc.kids.metadata["schema"]="kids.map_readout/1";
+    rtc.kids.metadata["sample_acceptance"]=sample_acceptance;
+    rtc.kids.metadata["map_exclusion_mask"]=kids::reduce::sample_exclusion_mask(acceptance);
     rtc.kids.metadata["time_alignment"]="linear data interpolation; endpoint flag union, minimum rank, maximum condition and residual";
     const double t0=t_common(scan_indices(2,scan)), t1=t_common(scan_indices(3,scan));
     Eigen::Index j=0;
@@ -327,7 +337,7 @@ auto KidsDataProc::populate_rtc_gaps(LoadedType &loaded, Eigen::DenseBase<Derive
         auto options = model_config(raw);
         options.set("joint_output", engine::readout_network(calib, nw).IsMap());
         auto result=this->solver()(raw,options);
-        auto projected=engine::project_kids(result,raw,calib,nw,data_type);
+        auto projected=engine::project_kids(result,raw,calib,nw,data_type,acceptance);
         const auto [start,end]=calib.nw_limits.at(nw);
         Eigen::Index first=0;
         while (first<times[j].size()) {
