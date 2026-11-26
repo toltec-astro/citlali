@@ -46,9 +46,10 @@ void Beammap::populate_beammap_tau_metadata() {
         auto tau_freq = rtcproc.calibration.calc_tau(tau_el, telescope.tau_225_GHz);
 
         Eigen::Index i = 0;
-        for (auto const& [key, val] : tau_freq) {
+        for (; i<calib.arrays.size(); ++i) {
+        const auto &val=tau_freq.at(calib.arrays(i));
             calib.apt_meta[toltec_io.array_name_map[calib.arrays(i)]+"_tau"] = val[0];
-            i++;
+            
         }
     }
     else {

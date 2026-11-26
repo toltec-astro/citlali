@@ -2437,33 +2437,28 @@ void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_typ
 
                 // unflagged detector stddev
                 double det_std_dev = 0.0;
-                if (use_source_weight_mask &&
-                    i < in.map_indices.data.size()) {
-                    const auto map_index = in.map_indices.data(i);
-                    if (map_index >= 0 &&
-                        map_index < fruit_loops_source_valid.size() &&
-                        fruit_loops_source_valid(map_index)) {
-                        Eigen::Matrix<bool, Eigen::Dynamic, 1> weight_flags = base_flags;
-                        auto [lat, lon] = engine_utils::calc_det_pointing(
-                            in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
-                            telescope.pixel_axes, in.pointing_offsets_arcsec.data,
-                            active_map_grouping);
-                        const double source_lat = fruit_loops_source_lat(map_index);
-                        const double source_lon = fruit_loops_source_lon(map_index);
-                        for (Eigen::Index j = 0; j < weight_flags.size(); ++j) {
-                            const double dlat = lat(j) - source_lat;
-                            const double dlon = lon(j) - source_lon;
-                            if (std::sqrt(dlat * dlat + dlon * dlon) < source_mask_radius_rad) {
-                                weight_flags(j) = 1;
-                            }
-                        }
-                        det_std_dev = engine_utils::calc_std_dev(scans, weight_flags);
+                const Eigen::Index map = i < in.map_indices.data.size() ? in.map_indices.data(i) : -1;
+                const bool feedback = use_source_weight_mask && map >= 0 &&
+                    map < fruit_loops_source_valid.size() && fruit_loops_source_valid(map);
+                const auto fixed_az = apt.find(independent_beam::center_az);
+                const auto fixed_el = apt.find(independent_beam::center_el);
+                const bool fixed = fixed_az != apt.end() && fixed_el != apt.end() &&
+                    std::isfinite(fixed_az->second(i)) && std::isfinite(fixed_el->second(i));
+                if (feedback || fixed) {
+                    Eigen::Matrix<bool, Eigen::Dynamic, 1> weight_flags = base_flags;
+                    auto [lat, lon] = engine_utils::calc_det_pointing(
+                        in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
+                        telescope.pixel_axes, in.pointing_offsets_arcsec.data, active_map_grouping);
+                    const double cx = fixed ? fixed_az->second(i)*ASEC_TO_RAD : 0.0;
+                    const double cy = fixed ? fixed_el->second(i)*ASEC_TO_RAD : 0.0;
+                    for (Eigen::Index j = 0; j < weight_flags.size(); ++j) {
+                        if ((feedback && std::hypot(lon(j) - fruit_loops_source_lon(map),
+                                                    lat(j) - fruit_loops_source_lat(map)) < source_mask_radius_rad)
+                            || (fixed && std::hypot(lon(j)-cx,lat(j)-cy) < source_mask_radius_rad))
+                            weight_flags(j) = true;
                     }
-                    else {
-                        det_std_dev = engine_utils::calc_std_dev(scans, base_flags);
-                    }
-                }
-                else {
+                    det_std_dev = engine_utils::calc_std_dev(scans, weight_flags);
+                } else {
                     det_std_dev = engine_utils::calc_std_dev(scans, base_flags);
                 }
                 // if stddev is not zero

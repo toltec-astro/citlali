@@ -1,4 +1,5 @@
 #pragma once
+#include "v3_gaps.h"
 
 #include <tula/algorithm/ei_stats.h>
 #include <Eigen/QR>
@@ -1111,6 +1112,19 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
 
     // timestream filtering
     if (run_tod_filter) {
+        for (const auto &[nw, limits] : calib.nw_limits) {
+            const auto [first,stop] = limits;
+            auto data = in.scans.data.middleCols(first,stop-first);
+            auto flags = in.flags.data.middleCols(first,stop-first);
+            if (flags.any()) {
+                timestream::fill_gaps(data, flags, calib.apt.at("responsivity").segment(first,stop-first),
+                    calib.apt.at("flag").segment(first,stop-first),
+                    static_cast<std::uint64_t>(in.index.data)*1000003+first);
+                Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> expanded=flags;
+                timestream::expand_filter_mask(expanded,filter.n_terms);
+                flags=expanded;
+            }
+        }
         logger->debug("convolving signal with tod filter");
         filter.convolve(in.scans.data);
         if (run_tod_notch) {

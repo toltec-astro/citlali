@@ -2570,4 +2570,253 @@ TEST(science_map_fits_products,
     EXPECT_TRUE(output.images.empty());
 }
 
+
+// Exercise the real Beammap metric, advance boundary, and required sidecar I/O.
+class BeammapTerminalDiagnostic : public ::testing::Test {
+protected:
+    Beammap beam;
+    FitsDirectoryCleanup directory;
+    citlali::pipeline::StageProfileCollector profile;
+
+    void SetUp() override {
+        configure_production_writer_engine(beam);
+        beam.typed_config.runtime.reduction_type = citlali::config::ReductionType::beammap;
+        beam.typed_config.mapmaking.grouping = citlali::config::MapGrouping::detector;
+        auto &config = beam.typed_config.beammap;
+        config.iteration.max_iterations = 3;
+        config.iteration.tolerance = 0.03;
+        config.iteration.convergence_radius_arcsec = 10.;
+        config.phase_strategy.enabled = true;
+        config.phase_strategy.locator_iter = 0;
+        config.phase_strategy.measurement_start_iter = 1;
+        beam.map_indices.n_maps = 3;
+        beam.calib.n_dets = 3;
+        beam.calib.apt["uid"] = Eigen::VectorXd::LinSpaced(3, 10., 12.);
+        beam.calib.apt["array"] = Eigen::VectorXd::Zero(3);
+        beam.calib.apt["nw"] = Eigen::VectorXd::Zero(3);
+        beam.map_fitter.n_params = 6;
+        beam.params = Eigen::MatrixXd::Zero(3, 6);
+        beam.params.col(1).setConstant(2.);
+        beam.params.col(2).setConstant(2.);
+        beam.p0 = beam.params;
+        beam.perrors = beam.params;
+        beam.perror0 = beam.params;
+        beam.converged.resize(3);
+        beam.converged.setConstant(false);
+        beam.converge_iter = Eigen::VectorXi::Constant(3, 1);
+        beam.det_in_vec = {0, 1, 2};
+        beam.det_out_vec.resize(3);
+        beam.omb.parallel_policy = "seq";
+        beam.omb.pixel_size_rad = ASEC_TO_RAD;
+        beam.omb.signal.assign(3, Eigen::MatrixXd::Ones(5, 5));
+        beam.omb.weight.assign(3, Eigen::MatrixXd::Ones(5, 5));
+        beam.omb_copy.signal = beam.omb.signal;
+        beam.omb_copy.weight = beam.omb.weight;
+        beam.current_iter = 2;
+        directory.path = std::filesystem::temp_directory_path() /
+            ("citlali-terminal-diagnostic-" + std::to_string(
+                std::chrono::high_resolution_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(directory.path / "raw");
+        beam.output_paths.obsnum_dir_name = directory.path.string() + "/";
+    }
+    std::filesystem::path sidecar() const {
+        return directory.path / "raw/beammap_terminal_convergence_diagnostic.yaml";
+    }
+};
+
+TEST_F(BeammapTerminalDiagnostic, ThreePassSequencePersistsTerminalPassWithoutFreezing) {
+    beam.current_iter = 0;
+    EXPECT_TRUE(beam.advance_beammap_iteration_state(profile));
+    EXPECT_FALSE(std::filesystem::exists(sidecar()));
+    for (auto &map : beam.omb.signal) map.setConstant(2.);
+    EXPECT_TRUE(beam.advance_beammap_iteration_state(profile));
+    EXPECT_EQ(beam.current_iter, 2);
+    EXPECT_FALSE(beam.converged.any());
+    EXPECT_FALSE(std::filesystem::exists(sidecar()));
+    beam.omb_copy.signal = beam.omb.signal;  // snapshot before measurement 2
+    for (auto &map : beam.omb.signal) map.setConstant(2.02);
+    const Eigen::MatrixXd previous_fit = beam.p0;
+    const Eigen::MatrixXd final_map = beam.omb.signal[0];
+    EXPECT_FALSE(beam.advance_beammap_iteration_state(profile));
+    const auto diagnostic = YAML::LoadFile(sidecar().string());
+    EXPECT_EQ(diagnostic["previous_iteration"].as<int>(), 1);
+    EXPECT_EQ(diagnostic["completed_iteration"].as<int>(), 2);
+    EXPECT_TRUE(diagnostic["consecutive_measurement_pair"].as<bool>());
+    EXPECT_EQ(diagnostic["previous_phase"].as<std::string>(), "measurement_start");
+    EXPECT_EQ(diagnostic["completed_phase"].as<std::string>(), "measurement");
+    EXPECT_EQ(diagnostic["passing_count"].as<int>(), 3);
+    EXPECT_NEAR(diagnostic["rows"][0]["delta"].as<double>(), 0.01, 1e-14);
+    EXPECT_EQ(diagnostic["termination_reason"].as<std::string>(), "maximum_iterations");
+    EXPECT_FALSE(beam.converged.any());
+    EXPECT_TRUE((beam.converge_iter.array() == 1).all());
+    EXPECT_EQ(beam.current_iter, 3);
+    EXPECT_TRUE((beam.p0.array() == previous_fit.array()).all());
+    EXPECT_TRUE((beam.omb.signal[0].array() == final_map.array()).all());
+}
+
+TEST_F(BeammapTerminalDiagnostic, FrozenMapsAreNotMisrepresentedAsNewlyCompared) {
+    beam.converged(0) = true;
+    beam.converge_iter(0) = 2;
+    beam.omb.signal[1].setConstant(1.5);
+    beam.omb.weight[2].setZero();
+    const auto diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["already_frozen_count"].as<int>(), 1);
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 2);
+    EXPECT_EQ(diagnostic["invalid_count"].as<int>(), 1);
+    EXPECT_FALSE(diagnostic["rows"][0]["assessed"].as<bool>());
+    EXPECT_TRUE(diagnostic["rows"][0]["completed_iteration"].IsNull());
+    EXPECT_FALSE(diagnostic["rows"][1]["passed"].as<bool>());
+    EXPECT_EQ(diagnostic["rows"][2]["metric_reason"].as<std::string>(), "no_common_support");
+    EXPECT_FALSE(diagnostic["rows"][2]["passed"].as<bool>());
+}
+
+TEST_F(BeammapTerminalDiagnostic, EarlierFreezeDecisionAndLegacyIterationRemainUnchanged) {
+    beam.current_iter = 1;
+    EXPECT_FALSE(beam.advance_beammap_iteration_state(profile));
+    EXPECT_TRUE(beam.converged.all());
+    EXPECT_TRUE((beam.converge_iter.array() == 2).all());
+    EXPECT_EQ(beam.current_iter, 2);
+    EXPECT_FALSE(std::filesystem::exists(sidecar()));
+}
+
+TEST_F(BeammapTerminalDiagnostic, DisabledAndUnavailableAssessmentsAreExplicit) {
+    beam.typed_config.beammap.iteration.tolerance = 0.;
+    auto diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["rows"][0]["metric_reason"].as<std::string>(), "tolerance_disabled");
+    EXPECT_FALSE(diagnostic["rows"][0]["assessed"].as<bool>());
+    beam.typed_config.beammap.iteration.tolerance = 0.03;
+    beam.typed_config.mapmaking.enabled = false;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["rows"][0]["metric_reason"].as<std::string>(), "mapmaking_disabled");
+    beam.typed_config.mapmaking.enabled = true;
+    beam.current_iter = 0;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["rows"][0]["metric_reason"].as<std::string>(), "no_previous_comparable_map");
+    EXPECT_TRUE(diagnostic["previous_iteration"].IsNull());
+    beam.current_iter = 2;
+    beam.typed_config.beammap.phase_strategy.measurement_start_iter = 3;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 0);
+    beam.typed_config.beammap.phase_strategy.enabled = false;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 3);
+    EXPECT_EQ(diagnostic["completed_phase"].as<std::string>(), "legacy");
+    beam.typed_config.beammap.phase_strategy.enabled = true;
+    beam.typed_config.beammap.phase_strategy.measurement_start_iter = 2;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 3);
+    EXPECT_FALSE(diagnostic["consecutive_measurement_pair"].as<bool>());
+}
+
+TEST_F(BeammapTerminalDiagnostic, MetricPreservesSupportAndNearZeroRules) {
+    using Detail = citlali::engine_detail::beammap::ConvergenceMetricDiagnostic;
+    Detail detail;
+    EXPECT_DOUBLE_EQ(beam.calc_beammap_convergence_delta(0, &detail), 0.);
+    EXPECT_EQ(detail.valid_pixels, 25);
+    beam.omb_copy.signal[0].setZero();
+    EXPECT_TRUE(std::isinf(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_STREQ(detail.reason, "near_zero_previous_power");
+    beam.omb.signal[0].setZero();
+    EXPECT_DOUBLE_EQ(beam.calc_beammap_convergence_delta(0, &detail), 0.);
+    EXPECT_STREQ(detail.reason, "both_near_zero");
+    beam.omb.signal[0].setConstant(std::numeric_limits<double>::quiet_NaN());
+    EXPECT_TRUE(std::isnan(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_STREQ(detail.reason, "no_common_support");
+    beam.omb.signal[0].setOnes();
+    beam.omb_copy.signal[0].setOnes();
+    beam.omb.weight[0].setZero();
+    beam.omb.weight[0](2, 2) = 1.;
+    EXPECT_TRUE(std::isnan(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_EQ(detail.valid_pixels, 1);
+    EXPECT_STREQ(detail.reason, "insufficient_support");
+    beam.omb.weight[0].setConstant(100.); // weights select, not weight sums
+    beam.omb.signal[0].setConstant(1.02);
+    EXPECT_NEAR(beam.calc_beammap_convergence_delta(0), 0.02, 1e-14);
+    beam.params(0, 1) = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_NEAR(beam.calc_beammap_convergence_delta(0, &detail), 0.02, 1e-14);
+    EXPECT_STREQ(detail.center_source, "previous_fit");
+    beam.omb_copy.signal.clear();
+    EXPECT_TRUE(std::isnan(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_STREQ(detail.reason, "missing_map");
+}
+
+TEST_F(BeammapTerminalDiagnostic, OutputFailurePropagatesBeforeCounterChanges) {
+    beam.output_paths.obsnum_dir_name = (directory.path / "absent").string();
+    EXPECT_THROW(beam.advance_beammap_iteration_state(profile), std::ios_base::failure);
+    EXPECT_EQ(beam.current_iter, 2);
+    EXPECT_FALSE(beam.converged.any());
+}
+
 }  // namespace
+// Focused native-row and exclusion regression for the commissioning bridge.
+#include <citlali/core/timestream/beam_readout.h>
+#include <unistd.h>
+
+namespace {
+TEST(IndependentBeamInputs, RejectsWrongAcquisitionAndKeepsNativeGaps) {
+    using namespace independent_beam;
+    auto temporary = std::filesystem::temp_directory_path() / ("beam-inputs-" + std::to_string(::getpid()));
+    ASSERT_TRUE(std::filesystem::create_directory(temporary));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); }
+    } cleanup{temporary};
+    auto folder = temporary/"nw0";
+    std::filesystem::create_directory(folder);
+    std::vector<double> x{1,-2, 3,-4, 5,-6, 7,-8};
+    std::vector<unsigned char> good{1,1, 0,1, 1,1, 1,1};
+    std::ofstream(folder/"0.xs.f64",std::ios::binary).write(
+        reinterpret_cast<const char*>(x.data()), x.size()*sizeof(double));
+    std::ofstream(folder/"0.ok.u8",std::ios::binary).write(
+        reinterpret_cast<const char*>(good.data()), good.size());
+    Inputs packet{temporary,{},{}};
+    packet.networks[0] = Network{{{93,0,0,1,1,0},{12,0,1,1,1,1}},2};
+    packet.sites[93] = {0,0,0,true,0.0,0.0};
+    packet.sites[12] = {0,0,1,false,19.0,-36.0};
+    struct Cal {
+        Eigen::Index n_dets=2;
+        std::map<std::string,Eigen::VectorXd> apt;
+        std::map<int,std::pair<Eigen::Index,Eigen::Index>> nw_limits{{0,{0,2}}};
+    } cal;
+    auto pair=[](double first,double second) {
+        Eigen::VectorXd result(2); result<<first,second; return result;
+    };
+    cal.apt={{"uid",pair(93,12)},{"nw",pair(0,0)},{"array",pair(0,0)},
+             {"kids_tone",pair(0,1)},{"tone_freq",pair(100.,110.)},
+             {"flag",pair(0,0)},{"duplicate_tone",pair(1,1)}};
+    struct Alignment { std::vector<Eigen::VectorXd> network_times; Eigen::VectorXd common_time; } a;
+    Eigen::VectorXd times(4); times << 0.,1.,2.,3.;
+    a.network_times.push_back(times);
+    a.common_time=times;
+    auto wrong=cal;
+    wrong.apt["uid"](0)=94;
+    EXPECT_THROW(bind(wrong,a,packet,20.),std::runtime_error);
+    bind(cal,a,packet,20.);
+    EXPECT_EQ(cal.apt["flag"](0),1.);
+    EXPECT_EQ(cal.apt[center_az](1),19.);
+    EXPECT_EQ(cal.apt["duplicate_tone"](1),0.);
+    struct Chunk {
+        struct {Eigen::MatrixXd data;} scans;
+        struct {Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> data;} flags;
+        struct {Eigen::VectorXi data;} scan_indices;
+    } chunk;
+    chunk.scans.data=Eigen::MatrixXd::Zero(3,2);
+    chunk.flags.data.setConstant(3,2,false);
+    chunk.flags.data(1,1)=true;
+    chunk.scan_indices.data.resize(4);
+    chunk.scan_indices.data << 1,3,1,3;
+    consume(chunk,a,cal,packet,1.);
+    EXPECT_TRUE(chunk.flags.data.col(0).all());
+    EXPECT_FALSE(chunk.flags.data(0,1));
+    EXPECT_DOUBLE_EQ(chunk.scans.data(0,1),-4.);
+    EXPECT_TRUE(chunk.flags.data(1,1));
+    EXPECT_DOUBLE_EQ(chunk.scans.data(2,1),-8.);
+    // A native-invalid sample remains excluded even on a populated eligible row.
+    good[3]=0;
+    std::ofstream(folder/"0.ok.u8",std::ios::binary).write(
+        reinterpret_cast<const char*>(good.data()),good.size());
+    chunk.flags.data.setConstant(false);
+    consume(chunk,a,cal,packet,1.);
+    EXPECT_TRUE(chunk.flags.data(0,1));
+}
+}

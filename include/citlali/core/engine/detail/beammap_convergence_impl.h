@@ -78,24 +78,33 @@ double Beammap::calc_map_support_stddev(Eigen::Index map_index, bool exclude_fit
     return engine_utils::calc_std_dev(vec);
 }
 
-double Beammap::calc_beammap_convergence_delta(Eigen::Index map_index) const {
+double Beammap::calc_beammap_convergence_delta(
+    Eigen::Index map_index,
+    citlali::engine_detail::beammap::ConvergenceMetricDiagnostic *diagnostic) const {
+    if (diagnostic) {
+        *diagnostic = {};
+    }
+    const auto invalid = [diagnostic](const char *reason) {
+        if (diagnostic) diagnostic->reason = reason;
+        return std::numeric_limits<double>::quiet_NaN();
+    };
     if (map_index < 0 ||
         map_index >= static_cast<Eigen::Index>(omb.signal.size()) ||
         map_index >= static_cast<Eigen::Index>(omb_copy.signal.size())) {
-        return std::numeric_limits<double>::quiet_NaN();
+        return invalid("missing_map");
     }
     const double convergence_radius_arcsec =
         citlali::pipeline::beammap_config(*this)
             .iteration.convergence_radius_arcsec;
     if (convergence_radius_arcsec <= 0.0 || omb.pixel_size_rad <= 0.0) {
-        return std::numeric_limits<double>::quiet_NaN();
+        return invalid("invalid_aperture_or_pixel_scale");
     }
 
     const auto &prev_sig = omb_copy.signal[map_index];
     const auto &cur_sig = omb.signal[map_index];
     if (prev_sig.rows() <= 0 || prev_sig.cols() <= 0 ||
         cur_sig.rows() != prev_sig.rows() || cur_sig.cols() != prev_sig.cols()) {
-        return std::numeric_limits<double>::quiet_NaN();
+        return invalid("incompatible_map_shape");
     }
 
     const bool have_prev_wt =
@@ -106,6 +115,11 @@ double Beammap::calc_beammap_convergence_delta(Eigen::Index map_index) const {
         map_index < static_cast<Eigen::Index>(omb.weight.size()) &&
         omb.weight[map_index].rows() == cur_sig.rows() &&
         omb.weight[map_index].cols() == cur_sig.cols();
+
+    if (diagnostic) {
+        diagnostic->previous_weight_used = have_prev_wt;
+        diagnostic->current_weight_used = have_cur_wt;
+    }
 
     auto choose_center = [&](const Eigen::MatrixXd &fit_params,
                              double &center_row, double &center_col) {
@@ -124,9 +138,14 @@ double Beammap::calc_beammap_convergence_delta(Eigen::Index map_index) const {
 
     double center_row = std::numeric_limits<double>::quiet_NaN();
     double center_col = std::numeric_limits<double>::quiet_NaN();
-    if (!choose_center(params, center_row, center_col) &&
-        !choose_center(p0, center_row, center_col)) {
-        return std::numeric_limits<double>::quiet_NaN();
+    if (choose_center(params, center_row, center_col)) {
+        if (diagnostic) diagnostic->center_source = "current_fit";
+    }
+    else if (choose_center(p0, center_row, center_col)) {
+        if (diagnostic) diagnostic->center_source = "previous_fit";
+    }
+    else {
+        return invalid("missing_fit_center");
     }
 
     const double radius_pix =
@@ -142,7 +161,7 @@ double Beammap::calc_beammap_convergence_delta(Eigen::Index map_index) const {
         prev_sig.cols() - 1, static_cast<Eigen::Index>(std::ceil(center_col + radius_pix)));
 
     if (row_min > row_max || col_min > col_max) {
-        return std::numeric_limits<double>::quiet_NaN();
+        return invalid("aperture_outside_map");
     }
 
     double diff2_sum = 0.0;
@@ -179,16 +198,21 @@ double Beammap::calc_beammap_convergence_delta(Eigen::Index map_index) const {
         }
     }
 
+    if (diagnostic) diagnostic->valid_pixels = n_pix;
     if (n_pix < std::max<Eigen::Index>(8, map_fitter.n_params + 1)) {
-        return std::numeric_limits<double>::quiet_NaN();
+        return invalid(n_pix == 0 ? "no_common_support" : "insufficient_support");
     }
 
     const double eps = std::numeric_limits<double>::epsilon();
     if (prev2_sum <= eps) {
         if (diff2_sum <= eps) {
+            if (diagnostic) diagnostic->reason = "both_near_zero";
             return 0.0;
         }
+        if (diagnostic) diagnostic->reason = "near_zero_previous_power";
         return std::numeric_limits<double>::infinity();
     }
-    return std::sqrt(diff2_sum / prev2_sum);
+    const double delta = std::sqrt(diff2_sum / prev2_sum);
+    if (diagnostic) diagnostic->reason = std::isfinite(delta) ? "finite" : "nonfinite_metric";
+    return delta;
 }

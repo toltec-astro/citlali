@@ -566,7 +566,11 @@ public:
         const BeammapDetectorSourceCenterStats &source_center_stats);
     void configure_detector_source_centers_from_previous_fit();
     double calc_map_support_stddev(Eigen::Index map_index, bool exclude_fit_core = false) const;
-    double calc_beammap_convergence_delta(Eigen::Index map_index) const;
+    double calc_beammap_convergence_delta(
+        Eigen::Index map_index,
+        citlali::engine_detail::beammap::ConvergenceMetricDiagnostic *diagnostic = nullptr) const;
+    YAML::Node beammap_terminal_convergence_diagnostic() const;
+    void write_beammap_terminal_convergence_diagnostic() const;
     void init_empirical_template_calibration_columns();
     void reset_empirical_template_calibration_columns();
     void seed_empirical_template_gaussian_fallback(Eigen::Index n_fallback);
@@ -859,4 +863,5 @@ public:
 #include <citlali/core/engine/detail/beammap_run_loop_impl.h>
 #include <citlali/core/engine/detail/beammap_finalization_impl.h>
 #include <citlali/core/engine/detail/beammap_convergence_impl.h>
+#include <citlali/core/engine/detail/beammap_terminal_diagnostic_impl.h>
 #include <citlali/core/engine/detail/beammap_output_impl.h>

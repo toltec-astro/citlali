@@ -156,6 +156,11 @@ void Beammap::process_beammap_ptc_scan(
     restore_beammap_model_for_ptc_scan(scan_index, measurement_iter);
     remove_bad_beammap_dets_for_scan(scan_index, locator_iter, detector_grouping);
     apply_beammap_ptc_scan_weights(scan_index, measurement_iter, detector_grouping);
+    auto &chunk = ptcs[scan_index];
+    independent_beam::for_excluded(calib_scans[scan_index].apt, [&](Eigen::Index c) {
+        if (!chunk.flags.data.col(c).all()) throw std::runtime_error("Excluded detector has live samples");
+        chunk.weights.data(c) = 0.;
+    });
 
     citlali::pipeline::record_jinc_ptc_scan_state_if_available(
         *this, ptcs[scan_index], calib_scans[scan_index].apt,

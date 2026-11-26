@@ -23,6 +23,13 @@ void Beammap::finalize_beammap_detector_grouping_outputs(
     update_final_prior_match_diagnostics();
     write_beammap_final_prior_diagnostics_to_apt();
     refresh_beammap_final_calibration_products();
+    independent_beam::for_excluded(calib.apt, [&](Eigen::Index c) {
+        if (good_fits(c) || !(omb.weight.at(c).array()==0.).all())
+            throw std::runtime_error("Excluded detector has a fit or exposure");
+    });
+    calib.apt.erase(independent_beam::excluded);
+    calib.apt.erase(independent_beam::center_az);
+    calib.apt.erase(independent_beam::center_el);
     update_beammap_final_tod_pointing(map_parallel_policy, mapmaking_grouping);
 }
 

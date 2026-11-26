@@ -41,6 +41,7 @@
 #include <citlali/core/timestream/auxiliary_stream.h>
 #include <citlali/core/utils/fits_io.h>
 #include <citlali/core/utils/utils.h>
+#include <citlali/core/timestream/beam_readout.h>
 #include <citlali/core/utils/pointing.h>
 #include <citlali/core/utils/toltec_io.h>
 
@@ -3379,10 +3380,17 @@ auto TCProc::mask_region(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &calib, 
         auto dist = ((lat.array() - source_lat).pow(2) +
                      (lon.array() - source_lon).pow(2)).sqrt();
 
+        const auto fixed_az = calib.apt.find(independent_beam::center_az);
+        const auto fixed_el = calib.apt.find(independent_beam::center_el);
+        const bool protect = fixed_az != calib.apt.end() && fixed_el != calib.apt.end() &&
+            std::isfinite(fixed_az->second(det_index)) && std::isfinite(fixed_el->second(det_index));
+        const double cx = protect ? fixed_az->second(det_index)*ASEC_TO_RAD : 0.0;
+        const double cy = protect ? fixed_el->second(det_index)*ASEC_TO_RAD : 0.0;
         // loop through samples
         for (Eigen::Index j=0; j<n_pts; ++j) {
             // flag samples within radius as bad
-            if (dist(j) < mask_radius_arcsec*ASEC_TO_RAD) {
+            if (dist(j) < mask_radius_arcsec*ASEC_TO_RAD ||
+                (protect && std::hypot(lon(j)-cx, lat(j)-cy) < mask_radius_arcsec*ASEC_TO_RAD)) {
                 masked_flags(j,i) = 1;
             }
         }

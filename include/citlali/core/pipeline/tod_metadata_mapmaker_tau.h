@@ -31,10 +31,11 @@ template <class TauByFrequency, class Calib, class ArrayNameMap>
 void add_mean_tau_vars(netCDF::NcFile &fo, const TauByFrequency &tau_freq,
                        const Calib &calib, ArrayNameMap &array_name_map) {
     decltype(calib.arrays.size()) i = 0;
-    for (auto const& [key, val] : tau_freq) {
+    for (; i<calib.arrays.size(); ++i) {
+        const auto &val=tau_freq.at(calib.arrays(i));
         add_netcdf_var(
             fo, "MEAN_TAU_" + array_name_map[calib.arrays(i)], val[0]);
-        i++;
+        
     }
 }
 
