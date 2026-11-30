@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -28,6 +29,7 @@
 #include <citlali/core/timestream/rtc/kernel.h>
 #include <citlali/core/timestream/rtc/despike.h>
 #include <citlali/core/timestream/rtc/filter.h>
+#include <citlali/core/timestream/rtc/beam_native_notches.h>
 #include <citlali/core/timestream/rtc/downsample.h>
 #include <citlali/core/timestream/rtc/calibrate.h>
 
@@ -819,7 +821,7 @@ Eigen::Index RTCProc::apply_rtc_line_audit_fixed_notches(
     double fs_hz,
     const RTCLineAuditOptions &audit) {
     if (!audit.enabled || !audit.fixed_notch_enabled ||
-        !std::isfinite(fs_hz) || fs_hz <= 0.0) {
+        (!in.beam_native_support && (!std::isfinite(fs_hz) || fs_hz <= 0.0))) {
         return 0;
     }
 
@@ -841,7 +843,7 @@ Eigen::Index RTCProc::apply_rtc_line_audit_fixed_notches(
             !std::isfinite(width_hz) || width_hz <= 0.0) {
             continue;
         }
-        if (freq_hz >= nyquist_hz) {
+        if (!in.beam_native_support && freq_hz >= nyquist_hz) {
             logger->warn(
                 "rtc_line_audit fixed_notch scan {} skipped freq_hz={:.4f} at/above Nyquist {:.4f}",
                 in.index.data + 1,
@@ -858,11 +860,7 @@ Eigen::Index RTCProc::apply_rtc_line_audit_fixed_notches(
         return 0;
     }
 
-    fixed_notch_filter.make_notch_filter(fs_hz);
-    fixed_notch_filter.iir(in.scans.data);
-    if (run_kernel) {
-        fixed_notch_filter.iir(in.kernel.data);
-    }
+    apply_line_audit_notch_filter(in, fixed_notch_filter, fs_hz, run_kernel);
 
     std::vector<RTCNotchOperatorSummary> realized_notches;
     realized_notches.reserve(applied_notches.size());
@@ -948,6 +946,7 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                   calib_t &calib, telescope_t &telescope, double pixel_size_rad, std::string map_grouping,
                   TCData<TCDataKind::RTC, Eigen::MatrixXd> *tod_outer_output) {
 
+    in.require_bound_beam_support(calib.apt);
     reset_rtc_processing_realization(in.index.data);
 
     // number of points in scan
@@ -984,10 +983,7 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
 
     if (run_extinction) {
         logger->debug("correcting extinction");
-        // calc tau at toltec frequencies
-        auto tau_freq = calibration.calc_tau(in.tel_data.data["TelElAct"], telescope.tau_225_GHz);
-        // correct for extinction
-        calibration.extinction_correction(in, calib, tau_freq);
+        calibration.apply_extinction(in, calib, telescope.tau_225_GHz);
 
         in.status.extinction_corrected = true;
     }
@@ -1561,140 +1557,161 @@ void RTCProc::remove_flagged_dets(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, 
 
 template <typename calib_t>
 void RTCProc::apply_altaz_destripe(TCData<TCDataKind::PTC, Eigen::MatrixXd> &out, calib_t &calib) {
-    if (!altaz_destripe.enabled) {
-        return;
-    }
+    using Sample = independent_beam::BeamSample;
+    using Association = independent_beam::BeamAssociation;
+    const auto n_pts_out = out.scans.data.rows();
+    const auto n_dets_out = out.scans.data.cols();
+    if (!altaz_destripe.enabled || n_pts_out <= 0 || n_dets_out <= 0) return;
 
-    const auto az_it = out.tel_data.data.find("TelAzAct");
-    const auto el_it = out.tel_data.data.find("TelElAct");
-    if (az_it == out.tel_data.data.end() || el_it == out.tel_data.data.end()) {
+    out.require_bound_beam_support(calib.apt);
+    const auto &support = out.beam_native_support;
+    if (!support && (!out.tel_data.data.contains("TelAzAct") ||
+                     !out.tel_data.data.contains("TelElAct"))) {
         logger->warn("altaz_destripe enabled but TelAzAct/TelElAct not found; skipping");
         return;
     }
 
-    const auto n_pts_out = out.scans.data.rows();
-    const auto n_dets_out = out.scans.data.cols();
-    if (n_pts_out <= 0 || n_dets_out <= 0) {
-        return;
-    }
-
-    Eigen::VectorXd az = az_it->second;
-    Eigen::VectorXd el = el_it->second;
-    if (az.size() != n_pts_out || el.size() != n_pts_out) {
-        logger->warn("altaz_destripe skipped: tel vector size mismatch (n_pts={} az={} el={})",
-                     n_pts_out, az.size(), el.size());
-        return;
-    }
-
-    // unwrap azimuth to avoid 2pi jumps in derivative templates
-    Eigen::VectorXd az_unwrap(n_pts_out);
-    az_unwrap(0) = az(0);
-    double az_offset = 0.0;
-    for (Eigen::Index i = 1; i < n_pts_out; ++i) {
-        const double prev = az_unwrap(i - 1);
-        const double curr_raw = az(i) + az_offset;
-        const double d = curr_raw - prev;
-        if (d > pi) {
-            az_offset -= 2.0 * pi;
-        }
-        else if (d < -pi) {
-            az_offset += 2.0 * pi;
-        }
-        az_unwrap(i) = az(i) + az_offset;
-    }
-
-    Eigen::VectorXd daz = Eigen::VectorXd::Zero(n_pts_out);
-    Eigen::VectorXd del = Eigen::VectorXd::Zero(n_pts_out);
-    if (n_pts_out > 1) {
-        daz(0) = az_unwrap(1) - az_unwrap(0);
-        del(0) = el(1) - el(0);
-        for (Eigen::Index i = 1; i < n_pts_out - 1; ++i) {
-            daz(i) = 0.5 * (az_unwrap(i + 1) - az_unwrap(i - 1));
-            del(i) = 0.5 * (el(i + 1) - el(i - 1));
-        }
-        daz(n_pts_out - 1) = az_unwrap(n_pts_out - 1) - az_unwrap(n_pts_out - 2);
-        del(n_pts_out - 1) = el(n_pts_out - 1) - el(n_pts_out - 2);
-    }
-
-    Eigen::Array<bool, Eigen::Dynamic, 1> tel_good(n_pts_out);
-    for (Eigen::Index i = 0; i < n_pts_out; ++i) {
-        tel_good(i) = std::isfinite(az_unwrap(i)) && std::isfinite(el(i)) &&
-                      std::isfinite(daz(i)) && std::isfinite(del(i));
-    }
-
-    auto zscore = [&](Eigen::VectorXd &v) {
-        double sum = 0.0;
-        Eigen::Index n = 0;
-        for (Eigen::Index i = 0; i < n_pts_out; ++i) {
-            if (tel_good(i)) {
-                sum += v(i);
-                ++n;
+    // Fit models independently per detector. The encoder templates can be
+    // shared only within the same native clock. Historical chunks share one.
+    auto design = [&](const std::vector<Sample> *native) {
+        Eigen::VectorXd az_unwrap(n_pts_out), el(n_pts_out), t(n_pts_out);
+        Eigen::VectorXd daz = Eigen::VectorXd::Zero(n_pts_out);
+        Eigen::VectorXd del = Eigen::VectorXd::Zero(n_pts_out);
+        Eigen::Array<bool,Eigen::Dynamic,1> tel_good(n_pts_out);
+        if (native) {
+            if (static_cast<Eigen::Index>(native->size()) != n_pts_out)
+                throw std::logic_error("BEAM destriping and native timing lengths differ");
+            double epoch = std::numeric_limits<double>::quiet_NaN();
+            double previous = std::numeric_limits<double>::quiet_NaN();
+            for (Eigen::Index i = 0; i < n_pts_out; ++i) {
+                const auto &sample = (*native)[i];
+                tel_good(i) = sample.association == Association::pointed;
+                if (!tel_good(i)) { az_unwrap(i) = el(i) = t(i) = 0; continue; }
+                if (!std::isfinite(epoch)) epoch = sample.unix_sec;
+                t(i) = sample.unix_sec - epoch;
+                el(i) = sample.actual_el_rad;
+                az_unwrap(i) = std::isfinite(previous)
+                    ? previous + std::remainder(sample.actual_az_rad - previous, 2*pi)
+                    : sample.actual_az_rad;
+                previous = az_unwrap(i);
+            }
+            if (altaz_destripe.fit_derivs) {
+                for (Eigen::Index i = 0; i < n_pts_out; ++i) {
+                    if (!tel_good(i)) continue;
+                    const auto &cur = (*native)[i];
+                    const auto adjacent = [&](Eigen::Index k) {
+                        return k >= 0 && k < n_pts_out &&
+                               (*native)[k].association == Association::pointed &&
+                               (*native)[k].native_row - cur.native_row == k - i;
+                    };
+                    const auto l = adjacent(i-1) ? i-1 : i;
+                    const auto r = adjacent(i+1) ? i+1 : i;
+                    if (l == r) { tel_good(i) = false; continue; }
+                    const double dt = t(r) - t(l);
+                    if (!(dt > 0.0)) throw std::logic_error("BEAM destriping times out of order");
+                    daz(i) = (az_unwrap(r) - az_unwrap(l)) / dt;
+                    del(i) = (el(r) - el(l)) / dt;
+                }
+            }
+        } else {
+            const auto &az = out.tel_data.data.at("TelAzAct");
+            el = out.tel_data.data.at("TelElAct");
+            az_unwrap(0) = az(0);
+            double offset = 0.0;
+            for (Eigen::Index i = 1; i < n_pts_out; ++i) {
+                const double delta = az(i) + offset - az_unwrap(i-1);
+                if (delta > pi) offset -= 2*pi;
+                else if (delta < -pi) offset += 2*pi;
+                az_unwrap(i) = az(i) + offset;
+            }
+            if (n_pts_out > 1) t = Eigen::VectorXd::LinSpaced(n_pts_out, -1.0, 1.0);
+            else t.setZero();
+            for (Eigen::Index i = 0; i < n_pts_out; ++i) {
+                const auto l = std::max<Eigen::Index>(0,i-1);
+                const auto r = std::min<Eigen::Index>(n_pts_out-1,i+1);
+                if (r > l) {
+                    daz(i) = (az_unwrap(r)-az_unwrap(l)) / (r-l);
+                    del(i) = (el(r)-el(l)) / (r-l);
+                }
+                tel_good(i) = std::isfinite(az_unwrap(i)) && std::isfinite(el(i)) &&
+                              std::isfinite(daz(i)) && std::isfinite(del(i));
             }
         }
-        if (n <= 1) {
-            return false;
-        }
-        const double mean = sum / static_cast<double>(n);
-        double ss = 0.0;
-        for (Eigen::Index i = 0; i < n_pts_out; ++i) {
-            if (tel_good(i)) {
-                const double dv = v(i) - mean;
-                ss += dv * dv;
+        auto zscore = [&](Eigen::VectorXd &v) {
+            double sum = 0.0;
+            double minimum = std::numeric_limits<double>::infinity();
+            double maximum = -minimum;
+            Eigen::Index n = 0;
+            for (Eigen::Index i = 0; i < n_pts_out; ++i) {
+                if (tel_good(i)) {
+                    sum += v(i);
+                    minimum = std::min(minimum,v(i));
+                    maximum = std::max(maximum,v(i));
+                    ++n;
+                }
             }
-        }
-        const double stddev = std::sqrt(ss / static_cast<double>(n - 1));
-        if (!std::isfinite(stddev) || stddev <= 0.0) {
-            return false;
-        }
-        for (Eigen::Index i = 0; i < n_pts_out; ++i) {
-            v(i) = (v(i) - mean) / stddev;
-        }
-        return true;
-    };
+            if (n <= 1 || (native && minimum == maximum)) {
+                return false;
+            }
+            const double mean = sum / static_cast<double>(n);
+            double ss = 0.0;
+            for (Eigen::Index i = 0; i < n_pts_out; ++i) {
+                if (tel_good(i)) {
+                    const double dv = v(i) - mean;
+                    ss += dv * dv;
+                }
+            }
+            const double stddev = std::sqrt(ss / static_cast<double>(n - 1));
+            if (!std::isfinite(stddev) || stddev <= 0.0) {
+                return false;
+            }
+            for (Eigen::Index i = 0; i < n_pts_out; ++i) {
+                v(i) = (v(i) - mean) / stddev;
+            }
+            return true;
+        };
 
-    std::vector<Eigen::VectorXd> cols;
-    cols.reserve(6);
-    cols.push_back(Eigen::VectorXd::Ones(n_pts_out));
+        std::vector<Eigen::VectorXd> cols;
+        cols.reserve(6);
+        cols.push_back(Eigen::VectorXd::Ones(n_pts_out));
 
-    if (altaz_destripe.fit_time_trend) {
-        Eigen::VectorXd t(n_pts_out);
-        if (n_pts_out > 1) {
-            t = Eigen::VectorXd::LinSpaced(n_pts_out, -1.0, 1.0);
-        }
-        else {
-            t.setZero();
-        }
-        if (zscore(t)) {
+        if (altaz_destripe.fit_time_trend && zscore(t)) {
             cols.push_back(std::move(t));
         }
-    }
 
-    if (zscore(az_unwrap)) {
-        cols.push_back(std::move(az_unwrap));
-    }
-    if (zscore(el)) {
-        cols.push_back(std::move(el));
-    }
-    if (altaz_destripe.fit_derivs) {
-        if (zscore(daz)) {
-            cols.push_back(std::move(daz));
+        if (zscore(az_unwrap)) {
+            cols.push_back(std::move(az_unwrap));
         }
-        if (zscore(del)) {
-            cols.push_back(std::move(del));
+        if (zscore(el)) {
+            cols.push_back(std::move(el));
         }
-    }
+        if (altaz_destripe.fit_derivs) {
+            if (zscore(daz)) {
+                cols.push_back(std::move(daz));
+            }
+            if (zscore(del)) {
+                cols.push_back(std::move(del));
+            }
+        }
 
-    const Eigen::Index n_cols = static_cast<Eigen::Index>(cols.size());
-    if (n_cols < 2) {
-        logger->warn("altaz_destripe skipped: insufficient template columns");
+        const Eigen::Index n_cols = static_cast<Eigen::Index>(cols.size());
+        Eigen::MatrixXd X(n_pts_out, n_cols);
+        for (Eigen::Index c = 0; c < n_cols; ++c) {
+            X.col(c) = cols[static_cast<std::size_t>(c)];
+        }
+
+        if (native) {
+            for (Eigen::Index i = 0; i < n_pts_out; ++i)
+                if (!tel_good(i)) X.row(i).setZero();
+        }
+        return std::pair{std::move(X),std::move(tel_good)};
+    };
+
+    if (!support && (out.tel_data.data.at("TelAzAct").size() != n_pts_out ||
+                     out.tel_data.data.at("TelElAct").size() != n_pts_out)) {
+        logger->warn("altaz_destripe skipped: tel vector size mismatch");
         return;
     }
-
-    Eigen::MatrixXd X(n_pts_out, n_cols);
-    for (Eigen::Index c = 0; c < n_cols; ++c) {
-        X.col(c) = cols[static_cast<std::size_t>(c)];
-    }
-
     std::string grp = altaz_destripe.grouping;
     if (grp == "network") {
         grp = "nw";
@@ -1705,7 +1722,11 @@ void RTCProc::apply_altaz_destripe(TCData<TCDataKind::PTC, Eigen::MatrixXd> &out
     }
 
     std::map<Eigen::Index, std::tuple<Eigen::Index, Eigen::Index>> grp_limits;
-    if (grp == "all") {
+    if (support) {
+        // The solve is detector-local even with array/all configured. Only
+        // template construction needs to be partitioned by network here.
+        grp_limits = calib.nw_limits;
+    } else if (grp == "all") {
         grp_limits[0] = std::make_tuple(0, n_dets_out);
     }
     else {
@@ -1714,13 +1735,27 @@ void RTCProc::apply_altaz_destripe(TCData<TCDataKind::PTC, Eigen::MatrixXd> &out
 
     Eigen::Index n_fit_total = 0;
     Eigen::Index n_skip_total = 0;
+    using Design = decltype(design(nullptr));
+    std::optional<Design> shared;
+    if (!support) shared.emplace(design(nullptr));
     for (const auto &[key, val] : grp_limits) {
         const auto start = std::get<0>(val);
         const auto end = std::get<1>(val);
+        std::optional<Design> native_design;
+        const auto *native = support ? &support->network_samples(key) : nullptr;
+        if (native) native_design.emplace(design(native));
+        const auto &[X, tel_good] = support ? *native_design : *shared;
+        const Eigen::Index n_cols = X.cols();
+
         for (Eigen::Index j = start; j < end; ++j) {
+            if (support && support->detector_network(calib.apt,j,out.flags.data.col(j)) != key)
+                throw std::logic_error("BEAM destriping network and detector disagree");
             std::vector<Eigen::Index> rows;
             rows.reserve(static_cast<std::size_t>(n_pts_out));
             for (Eigen::Index i = 0; i < n_pts_out; ++i) {
+                if (support && !out.flags.data(i,j) &&
+                    (*native)[i].association != Association::pointed)
+                    throw std::logic_error("Live BEAM destriping sample lacks native telemetry");
                 if (!out.flags.data(i, j) && tel_good(i)) {
                     rows.push_back(i);
                 }
@@ -1728,7 +1763,7 @@ void RTCProc::apply_altaz_destripe(TCData<TCDataKind::PTC, Eigen::MatrixXd> &out
 
             const Eigen::Index n_use = static_cast<Eigen::Index>(rows.size());
             const Eigen::Index n_min = std::max<Eigen::Index>(altaz_destripe.min_samples, n_cols + 2);
-            if (n_use < n_min) {
+            if (n_cols < 2 || n_use < n_min) {
                 ++n_skip_total;
                 continue;
             }
@@ -1751,8 +1786,8 @@ void RTCProc::apply_altaz_destripe(TCData<TCDataKind::PTC, Eigen::MatrixXd> &out
         }
         logger->debug("altaz_destripe grouping={} key={} det_range=[{}, {})", grp, key, start, end);
     }
-    logger->info("altaz_destripe applied: grouping={} templates={} fitted_detectors={} skipped_detectors={}",
-                 grp, n_cols, n_fit_total, n_skip_total);
+    logger->info("altaz_destripe applied: grouping={} fitted_detectors={} skipped_detectors={}",
+                 grp, n_fit_total, n_skip_total);
 }
 
 template <typename tc_t, typename calib_t>
@@ -1836,7 +1871,10 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
         return med;
     };
 
-    auto infer_dt_sec = [&]() -> double {
+    in.require_bound_beam_support(calib.apt);
+    auto infer_dt_sec = [&](int nw) -> double {
+        if (in.beam_native_support)
+            return in.beam_native_support->network_period_sec(nw,start_sample,n_samples);
         for (const auto *name : {"TelTime", "TelUTC", "PpsTime"}) {
             const auto it = in.tel_data.data.find(name);
             if (it == in.tel_data.data.end()) {
@@ -1898,13 +1936,16 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
         return std::make_pair(med, sigma);
     };
 
-    auto contiguous_runs = [&](const Eigen::Array<bool, Eigen::Dynamic, 1> &valid_mask) {
+    auto contiguous_runs = [&](const Eigen::Array<bool, Eigen::Dynamic, 1> &valid_mask, int nw) {
+        const auto *samples = in.beam_native_support ? &in.beam_native_support->network_samples(nw) : nullptr;
         std::vector<std::pair<Eigen::Index, Eigen::Index>> runs;
         Eigen::Index i = 0;
         while (i < valid_mask.size()) {
             if (valid_mask(i)) {
                 Eigen::Index j = i + 1;
-                while (j < valid_mask.size() && valid_mask(j)) {
+                while (j < valid_mask.size() && valid_mask(j) &&
+                       (!samples || independent_beam::BeamScanSupport::consecutive(
+                           (*samples)[start_sample+j-1], (*samples)[start_sample+j]))) {
                     ++j;
                 }
                 runs.emplace_back(i, j);
@@ -1947,19 +1988,19 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
     };
 
     auto masked_welch_psd = [&](const Eigen::VectorXd &x,
-                                const Eigen::Array<bool, Eigen::Dynamic, 1> &valid_mask) {
+                                const Eigen::Array<bool, Eigen::Dynamic, 1> &valid_mask,
+                                int nw, double dt_sec) {
         struct Result {
             std::vector<double> freq_hz;
             std::vector<double> psd;
             int n_windows = 0;
         };
         Result result;
-        const double dt_sec = infer_dt_sec();
         if (!std::isfinite(dt_sec) || dt_sec <= 0.0 || x.size() != valid_mask.size() || x.size() < 16) {
             return result;
         }
         const double fs_hz = 1.0 / dt_sec;
-        const auto valid_runs = contiguous_runs(valid_mask);
+        const auto valid_runs = contiguous_runs(valid_mask,nw);
         Eigen::Index longest_run = 0;
         for (const auto &[i0, i1] : valid_runs) {
             longest_run = std::max<Eigen::Index>(longest_run, i1 - i0);
@@ -2219,8 +2260,6 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
         bool recommend_notch = false;
     };
 
-    const double dt_sec = infer_dt_sec();
-    const double fs_hz = (std::isfinite(dt_sec) && dt_sec > 0.0) ? (1.0 / dt_sec) : nan;
 
     std::map<Eigen::Index, RTCNetworkDiagSummary> prev_nw_summary;
     {
@@ -2234,10 +2273,12 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
     }
 
     std::vector<RTCNetworkDiagSummary> nw_summary;
-    auto grp_limits = get_grouping("nw", calib, n_total_dets);
+    auto grp_limits = in.beam_native_support ? calib.nw_limits : get_grouping("nw", calib, n_total_dets);
     nw_summary.reserve(grp_limits.size());
 
     for (const auto &[nw, bounds] : grp_limits) {
+        const double dt_sec = infer_dt_sec(nw);
+        const double fs_hz = (std::isfinite(dt_sec) && dt_sec > 0.0) ? (1.0 / dt_sec) : nan;
         const auto start_det = std::get<0>(bounds);
         const auto end_det = std::get<1>(bounds);
         RTCNetworkDiagSummary row;
@@ -2261,10 +2302,16 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
         std::vector<SelectedDet> eligible;
         eligible.reserve(static_cast<std::size_t>(std::max<Eigen::Index>(end_det - start_det, 0)));
         for (Eigen::Index det = start_det; det < end_det; ++det) {
+            if (in.beam_native_support &&
+                in.beam_native_support->detector_network(calib.apt,det,in.flags.data.col(det)) != nw)
+                throw std::logic_error("BEAM line-audit detector and network disagree");
             Eigen::Array<bool, Eigen::Dynamic, 1> valid(n_samples);
             Eigen::Index n_valid = 0;
             for (Eigen::Index i = 0; i < n_samples; ++i) {
                 const Eigen::Index src_i = start_sample + i;
+                if (in.beam_native_support && !in.flags.data(src_i,det) &&
+                    in.beam_native_support->sample(nw,src_i).association != independent_beam::BeamAssociation::pointed)
+                    throw std::logic_error("Live BEAM line-audit sample lacks native support");
                 valid(i) = std::isfinite(in.scans.data(src_i, det)) && !in.flags.data(src_i, det);
                 if (valid(i)) {
                     ++n_valid;
@@ -2334,7 +2381,7 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
 
         std::vector<LinePeak> detector_peaks;
         for (const auto *det_row : selected) {
-            auto psd = masked_welch_psd(det_row->centered, det_row->valid);
+            auto psd = masked_welch_psd(det_row->centered, det_row->valid, nw, dt_sec);
             if (psd.n_windows < audit.min_windows) {
                 continue;
             }
@@ -2366,7 +2413,7 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
             }
         }
         std::vector<LinePeak> cm_peaks;
-        auto cm_psd = masked_welch_psd(cm, cm_valid);
+        auto cm_psd = masked_welch_psd(cm, cm_valid, nw, dt_sec);
         if (cm_psd.n_windows >= audit.min_windows) {
             cm_peaks = find_line_peaks(cm_psd.freq_hz, cm_psd.psd, audit.cm_prominence_thresh);
         }
@@ -2595,7 +2642,7 @@ Eigen::Index RTCProc::apply_rtc_line_audit_shared_notches(tc_t &in,
                                                           const RTCLineAuditOptions &audit,
                                                           bool post_filter_stage) {
     if (!audit.enabled || !audit.apply_shared_notches ||
-        !std::isfinite(fs_hz) || fs_hz <= 0.0) {
+        (!in.beam_native_support && (!std::isfinite(fs_hz) || fs_hz <= 0.0))) {
         return 0;
     }
 
@@ -2932,7 +2979,8 @@ Eigen::Index RTCProc::apply_rtc_line_audit_shared_notches(tc_t &in,
     applied_clusters.reserve(clusters.size());
     const double nyquist_hz = 0.5 * fs_hz;
     for (auto cluster : clusters) {
-        if (!std::isfinite(cluster.center_hz) || cluster.center_hz <= 0.0 || cluster.center_hz >= nyquist_hz) {
+        if (!std::isfinite(cluster.center_hz) || cluster.center_hz <= 0.0 ||
+            (!in.beam_native_support && cluster.center_hz >= nyquist_hz)) {
             continue;
         }
         double width_hz = cluster.width_hz;
@@ -2957,14 +3005,10 @@ Eigen::Index RTCProc::apply_rtc_line_audit_shared_notches(tc_t &in,
         return 0;
     }
 
-    dynamic_notch_filter.make_notch_filter(fs_hz);
     logger->debug("applying {} dynamic shared-line RTC notch(es) {}",
                   applied_clusters.size(),
                   post_filter_stage ? "after filtering/downsampling" : "before FIR");
-    dynamic_notch_filter.iir(in.scans.data);
-    if (run_kernel) {
-        dynamic_notch_filter.iir(in.kernel.data);
-    }
+    apply_line_audit_notch_filter(in, dynamic_notch_filter, fs_hz, run_kernel);
     std::vector<RTCNotchOperatorSummary> realized_notches;
     realized_notches.reserve(applied_clusters.size());
     for (const auto &cluster : applied_clusters) {
@@ -3048,6 +3092,8 @@ Eigen::Index RTCProc::apply_rtc_line_audit_detector_notches(tc_t &in,
         return 0;
     }
 
+    if (in.beam_native_support)
+        throw std::logic_error("Detector-local notch filtering is unqualified for the native BEAM route");
     const Eigen::Index scan_id = in.index.data;
     const Eigen::Index n_pts = in.scans.data.rows();
     const Eigen::Index n_dets = in.scans.data.cols();

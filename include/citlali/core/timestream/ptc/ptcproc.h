@@ -772,6 +772,16 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
     mean_realization.mean_subtracted = true;
     std::vector<PCARealizationSummary> pca_realizations;
 
+    in.require_bound_beam_support(calib.apt);
+    if (in.beam_native_support && run_clean) {
+        for (const auto &group : cleaner.grouping) {
+            const auto name = Cleaner::normalize_group_name(group);
+            if (!Cleaner::is_corr_nw_clean_group(name) &&
+                !citlali::config::is_network_map_grouping(name))
+                throw std::logic_error("BEAM native PCA requires groups within a readout network");
+        }
+    }
+
     log_kernel_matrix_diag(logger, "ptc run input", in.kernel.data, in.index.data);
 
     // subtract mean from data and kernel, optionally masking the source region
@@ -2085,6 +2095,10 @@ void PTCProc::accumulate_weight_validation_atmosphere(
         !weight_validation.atmospheric_correlation_enabled) {
         return;
     }
+    in.require_bound_beam_support(apt);
+    if (in.beam_native_support && !citlali::config::is_network_processed_weight_grouping(
+                                      weight_validation.atmospheric_grouping))
+        throw std::logic_error("BEAM native atmospheric weight validation requires a network-local group");
 
     const bool source_subtracted = run_fruit_loops && !tod_mb.signal.empty();
     if (!should_accumulate_weight_validation(source_subtracted)) {
@@ -2357,6 +2371,9 @@ void PTCProc::accumulate_weight_validation_atmosphere(
 template <typename apt_type, class tel_type>
 void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_type &apt, tel_type &telescope,
                            bool source_subtracted_for_weight_validation) {
+    in.require_bound_beam_support(apt);
+    if (in.beam_native_support && weight_corr_penalty.enabled)
+        throw std::logic_error("Weight correlation penalty is unqualified for BEAM native timing");
     // number of detectors
     Eigen::Index n_dets = in.scans.data.cols();
     const auto scan_index_1based = static_cast<long long>(in.index.data) + 1;
@@ -2446,9 +2463,8 @@ void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_typ
                     std::isfinite(fixed_az->second(i)) && std::isfinite(fixed_el->second(i));
                 if (feedback || fixed) {
                     Eigen::Matrix<bool, Eigen::Dynamic, 1> weight_flags = base_flags;
-                    auto [lat, lon] = engine_utils::calc_det_pointing(
-                        in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
-                        telescope.pixel_axes, in.pointing_offsets_arcsec.data, active_map_grouping);
+                    auto [lat, lon] = engine_utils::detector_sample_pointing(
+                        in, apt, i, telescope.pixel_axes, active_map_grouping);
                     const double cx = fixed ? fixed_az->second(i)*ASEC_TO_RAD : 0.0;
                     const double cy = fixed ? fixed_el->second(i)*ASEC_TO_RAD : 0.0;
                     for (Eigen::Index j = 0; j < weight_flags.size(); ++j) {
@@ -2544,10 +2560,8 @@ void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_typ
                     map_index < fruit_loops_source_valid.size() &&
                     fruit_loops_source_valid(map_index)) {
                     Eigen::Matrix<bool, Eigen::Dynamic, 1> weight_flags = base_flags;
-                    auto [lat, lon] = engine_utils::calc_det_pointing(
-                        in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
-                        telescope.pixel_axes, in.pointing_offsets_arcsec.data,
-                        active_map_grouping);
+                    auto [lat, lon] = engine_utils::detector_sample_pointing(
+                        in, apt, i, telescope.pixel_axes, active_map_grouping);
                     const double source_lat = fruit_loops_source_lat(map_index);
                     const double source_lon = fruit_loops_source_lon(map_index);
                     for (Eigen::Index j = 0; j < weight_flags.size(); ++j) {
@@ -4346,15 +4360,8 @@ void PTCProc::append_diag_to_netcdf(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in
                 if (citlali::config::is_detector_map_grouping(active_map_grouping) &&
                     mask_radius_arcsec > 0.0) {
                     Eigen::Matrix<bool, Eigen::Dynamic, 1> masked_flags = flags;
-                    double az_off = calib.apt["x_t"](det_index);
-                    double el_off = calib.apt["y_t"](det_index);
-                    auto [lat, lon] = engine_utils::calc_det_pointing(
-                        in.tel_data.data,
-                        az_off,
-                        el_off,
-                        std::string{"altaz"},
-                        in.pointing_offsets_arcsec.data,
-                        active_map_grouping);
+                    auto [lat, lon] = engine_utils::detector_sample_pointing(
+                        in, calib.apt, det_index, "altaz", active_map_grouping);
                     double source_lat = 0.0;
                     double source_lon = 0.0;
                     resolve_mask_center_rad(in, calib, active_map_grouping, det_index,

@@ -32,6 +32,10 @@ void Beammap::write_detector_specific_ptc_tod_file(
         netCDF::NcDim n_dets_dim = fo.addDim("n_dets", calib.n_dets);
         netCDF::NcDim n_slots_dim = fo.addDim("n_detector_tod_slots", n_slots);
         netCDF::NcDim n_samples_dim = fo.addDim("n_samples_max", n_samples_max);
+        if (detector_tod_uses_native_time()) {
+            tod_nc::put_native_timing(fo, calib, ptcs, std::stoi(observation_identity.obsnum),
+                                      preflight.n_scans, n_dets_dim, n_samples_dim);
+        }
         std::vector<netCDF::NcDim> det_dims = {n_dets_dim};
         std::vector<netCDF::NcDim> det_slot_dims = {n_dets_dim, n_slots_dim};
         std::vector<netCDF::NcDim> data_dims = {

@@ -15,6 +15,9 @@
 
 #include <fitsio.h>
 #include <spdlog/sinks/null_sink.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <cstdlib>
+#include <iostream>
 
 #include <algorithm>
 #include <array>
@@ -100,6 +103,13 @@ using ScienceMapBufferFixture = mapmaking::MapBuffer;
 
 std::shared_ptr<spdlog::logger> science_map_test_logger() {
     static const auto logger = [] {
+        if (std::getenv("BEAM_QUALIFICATION_ERROR_LOG")) {
+            auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(std::cerr);
+            auto logged = std::make_shared<spdlog::logger>("science-map-fits-test", sink);
+            logged->set_level(spdlog::level::err);
+            logged->set_pattern("[%l] %v");
+            return logged;
+        }
         auto sink = std::make_shared<spdlog::sinks::null_sink_mt>();
         return std::make_shared<spdlog::logger>("science-map-fits-test", sink);
     }();
@@ -3036,3 +3046,10 @@ TEST(BeamNativeTime, Neptune137758Cadence) {
 }  // namespace beam_time_test
 }  // namespace
 
+#include "beam_processing_fixture.inc"
+#include "beam_processing_rtc.inc"
+#include "beam_processing_ptc.inc"
+#include "beam_processing_fruit.inc"
+#include "beam_processing_cycle.inc"
+#include "beam_processing_selection.inc"
+#include "beam_processing_export.inc"

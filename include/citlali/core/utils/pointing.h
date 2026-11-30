@@ -4,7 +4,9 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 
 #include <Eigen/Core>
 
@@ -75,6 +77,32 @@ auto calc_det_pointing(tel_data_t &tel_data, double az_off, double el_off,
     return std::tuple<Eigen::VectorXd, Eigen::VectorXd>{lat,lon};
 }
 
+// A detector BEAM sample is a boresight position on its own network clock.
+// Callers with historical chunks may supply a cropped telescope prefix.
+template <typename Chunk, typename Apt, typename Group, typename Tel, typename Offsets>
+auto detector_sample_pointing(Chunk &in, Apt &apt, Eigen::Index det,
+                              const std::string &axes, const Group &grouping,
+                              Tel &tel, Offsets &offsets) {
+    if constexpr (requires { in.require_bound_beam_support(apt); })
+        in.require_bound_beam_support(apt);
+    if constexpr (requires { in.beam_native_support; }) {
+        if (in.beam_native_support) {
+            if (!citlali::config::is_detector_map_grouping(grouping) ||
+                !citlali::config::is_altaz_map_pixel_axes(axes))
+                throw std::logic_error("BEAM native pointing requires detector-grouped AltAz coordinates");
+            return in.beam_native_support->detector_pointing(apt, det, in.flags.data.col(det));
+        }
+    }
+    return calc_det_pointing(tel, apt["x_t"](det), apt["y_t"](det), axes, offsets, grouping);
+}
+
+template <typename Chunk, typename Apt, typename Group>
+auto detector_sample_pointing(Chunk &in, Apt &apt, Eigen::Index det,
+                              const std::string &axes, const Group &grouping) {
+    return detector_sample_pointing(in, apt, det, axes, grouping,
+                                   in.tel_data.data, in.pointing_offsets_arcsec.data);
+}
+
 template <typename tc_data_t, typename apt_t>
 auto calc_map_center_source_mask(tc_data_t &in, apt_t &apt,
                                  const std::string &pixel_axes,
@@ -101,9 +129,7 @@ auto calc_map_center_source_mask(tc_data_t &in, apt_t &apt,
         if (apt["flag"](det) != 0) {
             continue;
         }
-        auto [lat, lon] = calc_det_pointing(
-            in.tel_data.data, apt["x_t"](det), apt["y_t"](det),
-            pixel_axes, in.pointing_offsets_arcsec.data, map_grouping);
+        auto [lat, lon] = detector_sample_pointing(in, apt, det, pixel_axes, map_grouping);
         const Eigen::Index n = std::min({n_pts, lat.size(), lon.size()});
         bool det_has_source = false;
         for (Eigen::Index i = 0; i < n; ++i) {

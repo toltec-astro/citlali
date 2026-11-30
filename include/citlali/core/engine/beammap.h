@@ -749,6 +749,7 @@ public:
         int output_iter, citlali::pipeline::StageProfileCollector &);
     void write_beammap_detector_ptc_tod_stage(
         int output_iter, citlali::pipeline::StageProfileCollector &);
+    bool detector_tod_uses_native_time() const;
     BeammapDetectorTodPreflight prepare_detector_specific_ptc_tod_output();
     BeammapDetectorTodPointingSamples sample_detector_tod_pointing(
         Eigen::Index n_scans);

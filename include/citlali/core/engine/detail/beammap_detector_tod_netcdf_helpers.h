@@ -5,6 +5,7 @@
 #include <citlali/core/engine/detail/beammap_detector_tod_selection.h>
 #include <citlali/core/config/runtime_config.h>
 #include <citlali/core/config/timestream_config.h>
+#include <citlali/core/timestream/beam_native_support.h>
 
 #include <Eigen/Core>
 
@@ -12,6 +13,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -125,6 +128,121 @@ std::vector<int> apt_int_values(const AptTable &apt,
         }
     }
     return values;
+}
+
+// The stored signal is detector x selected slot x inner PTC row. A network
+// shares one clock/pointing record across its detectors, including their gaps.
+template <class Calib, class Ptcs>
+void put_native_timing(netCDF::NcFile &fo, const Calib &cal, const Ptcs &ptcs,
+                       int obsnum, Eigen::Index n_scans,
+                       const netCDF::NcDim &det_dim, const netCDF::NcDim &row_dim) {
+    using independent_beam::BeamAssociation;
+    if (n_scans <= 0 || static_cast<std::size_t>(n_scans) != ptcs.size() ||
+        cal.nw_limits.empty() || cal.n_dets <= 0 || !ptcs.front().beam_native_support) {
+        throw std::logic_error("Missing BEAM network or scan domain in native TOD output");
+    }
+    std::vector<int> networks;
+    Eigen::Index next = 0;
+    for (const auto &[network, range] : cal.nw_limits) {
+        const auto [begin,end] = range;
+        if (begin != next || end <= begin || end > cal.n_dets) {
+            throw std::logic_error("Invalid BEAM acquisition network columns in TOD output");
+        }
+        networks.push_back(static_cast<int>(network));
+        next = end;
+    }
+    if (next != cal.n_dets) throw std::logic_error("Incomplete BEAM acquisition network coverage");
+    for (const auto *key : {"uid", "nw", "kids_tone"}) {
+        if (cal.apt.at(key).size() != cal.n_dets)
+            throw std::logic_error("Missing BEAM acquisition identity column in TOD output");
+    }
+    const auto network_dim = fo.addDim("n_beam_networks", networks.size());
+    const auto scan_dim = fo.addDim("n_beam_scans", ptcs.size());
+    put_detector_int(fo, {network_dim}, "beam_native_network", "Physical readout network for the timing axis", networks);
+    put_detector_int(fo, {det_dim}, "detector_tod_channel", "Acquisition tone index within detector_tod_network",
+                     apt_int_values(cal.apt, "kids_tone", cal.n_dets, -1));
+    fo.putAtt("beam_native_join",
+        "Match detector_tod_network to beam_native_network. Use detector_tod_scan_index minus one on "
+        "the scan axis and the same zero-based inner PTC row as signal. Detector validity also requires flags=0.");
+    auto subobs = fo.addVar("beam_native_subobservation", netCDF::ncInt64, scan_dim);
+    auto acquisition = fo.addVar("beam_native_acquisition_scan", netCDF::ncInt64, scan_dim);
+    acquisition.putAtt("comment", "Acquisition scan identifier from the raw network files");
+
+    const std::vector<netCDF::NcDim> dims{network_dim, scan_dim, row_dim};
+    const std::size_t width = row_dim.getSize();
+    const std::vector<std::size_t> chunks{1,1,width};
+    auto add_field = [&](const char *name, const netCDF::NcType &type, const char *units, const char *description) {
+        auto var = fo.addVar(name, type, dims);
+        var.putAtt("units", units);
+        var.putAtt("comment", description);
+        set_netcdf_chunking_and_compression(var, chunks, 1);
+        return var;
+    };
+    auto occurrence = add_field("beam_native_occurrence", netCDF::ncInt64, "index",
+        "Zero-based row in this network acquisition. -1 means no unique occurrence");
+    auto clock = add_field("beam_native_unix_sec", netCDF::ncDouble, "s since 1970-01-01 00:00:00 UTC",
+        "Reconstructed detector sample time");
+    auto residual = add_field("beam_native_residual_sec", netCDF::ncDouble, "s",
+        "Reconstructed detector time minus common storage slot time");
+    auto association = add_field("beam_native_association", netCDF::ncByte, "code",
+        "-1=padding, 0=missing, 1=ambiguous, 2=outside pointing support, 3=pointed");
+    auto az = add_field("beam_native_az_offset_rad", netCDF::ncDouble, "rad",
+        "Detector-map tangent-plane Az at the native occurrence, including pointing correction");
+    auto el = add_field("beam_native_el_offset_rad", netCDF::ncDouble, "rad",
+        "Detector-map tangent-plane El at the native occurrence, including pointing correction");
+    static_assert(static_cast<int>(BeamAssociation::missing) == 0 &&
+                  static_cast<int>(BeamAssociation::ambiguous) == 1 &&
+                  static_cast<int>(BeamAssociation::outside_pointing) == 2 &&
+                  static_cast<int>(BeamAssociation::pointed) == 3);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const auto &bound_scope = ptcs.front().beam_native_support->scope();
+    for (std::size_t scan = 0; scan < ptcs.size(); ++scan) {
+        const auto &ptc = ptcs[scan];
+        const auto &support = ptc.beam_native_support;
+        const auto rows = ptc.scans.data.rows();
+        if (!support || support->obsnum() != obsnum ||
+            support->scope().subobservation != bound_scope.subobservation || support->scope().scan != bound_scope.scan ||
+            ptc.index.data != static_cast<Eigen::Index>(scan) ||
+            rows <= 0 || static_cast<std::size_t>(rows) > width || ptc.flags.data.rows() != rows ||
+            ptc.scans.data.cols() != cal.n_dets || ptc.flags.data.cols() != cal.n_dets) {
+            throw std::logic_error("Missing or mismatched native support in BEAM TOD output");
+        }
+        const std::vector<std::size_t> scan_index{scan};
+        const long long sub_id = support->scope().subobservation, acq_id = support->scope().scan;
+        subobs.putVar(scan_index, {1}, &sub_id);
+        acquisition.putVar(scan_index, {1}, &acq_id);
+        for (std::size_t ni = 0; ni < networks.size(); ++ni) {
+            const int nw = networks[ni];
+            const auto [begin,end] = cal.nw_limits.at(nw);
+            for (Eigen::Index det = begin; det < end; ++det) {
+                if (support->detector_network(cal.apt, det, ptc.flags.data.col(det)) != nw)
+                    throw std::logic_error("Wrong network in BEAM TOD output detector join");
+            }
+            const auto &samples = support->network_samples(nw);
+            std::vector<long long> occurrences(width, -1);
+            std::vector<signed char> codes(width, -1);
+            std::vector<double> times(width, nan), residuals(width, nan), azimuth(width, nan), elevation(width, nan);
+            for (Eigen::Index row = 0; row < rows; ++row) {
+                const auto &s = samples.at(row);
+                if (s.association != BeamAssociation::pointed && !ptc.flags.data.block(row,begin,1,end-begin).all()) {
+                    throw std::logic_error("Live BEAM TOD output sample lacks native pointing");
+                }
+                occurrences[row] = s.native_row;
+                codes[row] = static_cast<signed char>(s.association);
+                times[row] = s.unix_sec;
+                residuals[row] = s.residual_sec;
+                azimuth[row] = s.az_rad;
+                elevation[row] = s.el_rad;
+            }
+            const std::vector<std::size_t> start{ni,scan,0};
+            occurrence.putVar(start, chunks, occurrences.data());
+            association.putVar(start, chunks, codes.data());
+            clock.putVar(start, chunks, times.data());
+            residual.putVar(start, chunks, residuals.data());
+            az.putVar(start, chunks, azimuth.data());
+            el.putVar(start, chunks, elevation.data());
+        }
+    }
 }
 
 template <class Ptcs>

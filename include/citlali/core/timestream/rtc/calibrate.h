@@ -102,6 +102,9 @@ public:
     template <TCDataKind tcdata_kind, class calib_t>
     void calibrate_tod(TCData<tcdata_kind, Eigen::MatrixXd> &, calib_t &);
 
+    template <TCDataKind tcdata_kind, class calib_t>
+    void apply_extinction(TCData<tcdata_kind, Eigen::MatrixXd> &, calib_t &, double);
+
     // run extinction correction on the timestreams
     template <TCDataKind tcdata_kind, class calib_t, typename tau_t>
     void extinction_correction(TCData<tcdata_kind, Eigen::MatrixXd> &, calib_t &, tau_t &);
@@ -166,6 +169,50 @@ void Calibration::calibrate_tod(TCData<tcdata_kind, Eigen::MatrixXd> &in, calib_
 
         // data x flxscale x factor
         in.scans.data.col(i) = in.scans.data.col(i).array()*in.fcf.data(i)*calib.apt["flxscale"](i);
+    }
+}
+
+template <TCDataKind tcdata_kind, class calib_t>
+void Calibration::apply_extinction(TCData<tcdata_kind, Eigen::MatrixXd> &in,
+                                   calib_t &calib, double tau225) {
+    in.require_bound_beam_support(calib.apt);
+    const auto &support = in.beam_native_support;
+    if (!support) {
+        auto tau = calc_tau(in.tel_data.data["TelElAct"], tau225);
+        extinction_correction(in, calib, tau);
+        return;
+    }
+
+    // Evaluate airmass once per native network on actual encoder elevation.
+    // Absent occurrences have no extinction measurement or vote in mean FCF.
+    std::map<int,std::map<int,Eigen::VectorXd>> factors;
+    std::map<int,std::vector<Eigen::Index>> slots;
+    for (Eigen::Index det = 0; det < in.scans.data.cols(); ++det) {
+        const int nw = support->detector_network(calib.apt, det, in.flags.data.col(det));
+        const auto &samples = support->network_samples(nw);
+        auto [slot_it, first] = slots.try_emplace(nw);
+        auto &pointed = slot_it->second;
+        if (first) {
+            for (Eigen::Index i = 0; i < in.scans.data.rows(); ++i)
+                if (samples[i].association == independent_beam::BeamAssociation::pointed)
+                    pointed.push_back(i);
+            Eigen::VectorXd elev(pointed.size());
+            for (std::size_t j = 0; j < pointed.size(); ++j)
+                elev(j) = samples[pointed[j]].actual_el_rad;
+            auto tau = calc_tau(elev, tau225);
+            for (const auto &[band, values] : tau)
+                factors[nw][band] = 1.0 / (-values.array()).exp();
+        }
+        for (Eigen::Index i = 0; i < in.scans.data.rows(); ++i) {
+            if (samples[i].association != independent_beam::BeamAssociation::pointed &&
+                !in.flags.data(i,det))
+                throw std::logic_error("Live BEAM extinction sample lacks native elevation");
+        }
+        if (pointed.empty()) continue;
+        const auto &factor = factors.at(nw).at(static_cast<int>(calib.apt.at("array")(det)));
+        in.fcf.data(det) = (in.fcf.data(det) * factor.array()).mean();
+        for (std::size_t j = 0; j < pointed.size(); ++j)
+            in.scans.data(pointed[j],det) *= factor(j);
     }
 }
 

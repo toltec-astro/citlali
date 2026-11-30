@@ -222,6 +222,13 @@ struct TimeStream : internal::TCDataBase<Derived>,
     // optional measured sidecar timestreams, such as quadrature r.
     AuxiliaryMeasuredStreams auxiliary_measured_streams;
     std::shared_ptr<const independent_beam::BeamScanSupport> beam_native_support;
+    template <typename Apt>
+    void require_bound_beam_support(const Apt &apt) const {
+        if constexpr (requires { apt.contains(independent_beam::excluded); }) {
+            if (!beam_native_support && apt.contains(independent_beam::excluded))
+                throw std::logic_error("Acquisition-bound BEAM chunk lacks native timing support");
+        }
+    }
     // Present only for the explicitly activated compact-v2 native consumer.
     // This is scan-owned sidecar state, not a second numerical authority.
     std::shared_ptr<citlali::pipeline::NativeScanRuntimeState>
@@ -2531,6 +2538,10 @@ auto TCProc::get_grouping(std::string grp, calib_t &calib, int n_dets) {
 template <TCDataKind tcdata_t, class calib_t>
 void TCProc::precompute_pointing(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &calib, std::string pixel_axes, std::string map_grouping) {
 
+    in.require_bound_beam_support(calib.apt);
+    if (in.beam_native_support) {
+        throw std::logic_error("Detector BEAM uses native sample support directly; separate pointing cache unsupported");
+    }
     // dimensions of data
     Eigen::Index n_dets = in.scans.data.cols();
     Eigen::Index n_pts = in.scans.data.rows();
@@ -2559,6 +2570,7 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
                         std::string map_grouping,
                         long long *realized_feedback_samples) {
 
+    in.require_bound_beam_support(calib.apt);
     // dimensions of data
     Eigen::Index n_dets = in.scans.data.cols();
     Eigen::Index n_pts = in.scans.data.rows();
@@ -2608,6 +2620,10 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
     const bool has_precomputed_pointing =
         precomputed_lat != in.pointing.data.end() ||
         precomputed_lon != in.pointing.data.end();
+    if (has_precomputed_pointing && in.beam_native_support) {
+        throw std::logic_error(
+            "Detector BEAM FRUIT cannot mix native sample support and a separate pointing cache");
+    }
     if (has_precomputed_pointing &&
         (precomputed_lat == in.pointing.data.end() ||
          precomputed_lon == in.pointing.data.end() ||
@@ -2666,9 +2682,6 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
 
         // check if detector is not flagged
         if (calib.apt["flag"](i) == 0 && (in.flags.data.col(i).array() == 0).any()) {
-            double az_off = calib.apt["x_t"](i);
-            double el_off = calib.apt["y_t"](i);
-
             Eigen::VectorXd lat;
             Eigen::VectorXd lon;
             if (has_precomputed_pointing) {
@@ -2676,10 +2689,8 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
                 lon = precomputed_lon->second.col(i);
             }
             else {
-                // calc tangent plane pointing
-                std::tie(lat, lon) = engine_utils::calc_det_pointing(
-                    in.tel_data.data, az_off, el_off, pixel_axes,
-                    in.pointing_offsets_arcsec.data, map_grouping);
+                std::tie(lat, lon) = engine_utils::detector_sample_pointing(
+                    in, calib.apt, i, pixel_axes, map_grouping);
             }
 
             // get map buffer row and col indices for lat and lon vectors
@@ -2688,8 +2699,10 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
 
             // loop through data points
             for (Eigen::Index j=0; j<n_pts; ++j) {
+                if (in.flags.data(j,i)) continue;
                 const double map_row = irows(j);
                 const double map_col = icols(j);
+                if (!std::isfinite(map_row) || !std::isfinite(map_col)) continue;
 
                 bool on_image = false;
                 double signal = 0.0;
@@ -2701,8 +2714,7 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
                     // Legacy v4.x behavior: cast to integer pixel indices (truncate toward zero).
                     trunc_ir = static_cast<Eigen::Index>(map_row);
                     trunc_ic = static_cast<Eigen::Index>(map_col);
-                    on_image = !in.flags.data(j, i) &&
-                               trunc_ir >= 0 && trunc_ir < mb.n_rows &&
+                    on_image = trunc_ir >= 0 && trunc_ir < mb.n_rows &&
                                trunc_ic >= 0 && trunc_ic < mb.n_cols;
                     if (on_image) {
                         signal = mb.signal[map_index](trunc_ir, trunc_ic);
@@ -2710,7 +2722,7 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
                 }
                 else {
                     // check if current sample is on the image and add to the timestream
-                    on_image = !in.flags.data(j,i) && map_row >= 0.0 && map_col >= 0.0 &&
+                    on_image = map_row >= 0.0 && map_col >= 0.0 &&
                                map_row <= static_cast<double>(mb.n_rows - 1) &&
                                map_col <= static_cast<double>(mb.n_cols - 1);
                     if (on_image) {
@@ -3096,15 +3108,8 @@ auto TCProc::remove_bad_dets(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &cal
                         if (citlali::config::is_detector_map_grouping(map_grouping) &&
                             mask_radius_arcsec > 0.0) {
                             Eigen::Matrix<bool, Eigen::Dynamic, 1> masked_flags = flags;
-                            double az_off = calib.apt["x_t"](det_index);
-                            double el_off = calib.apt["y_t"](det_index);
-                            auto [lat, lon] = engine_utils::calc_det_pointing(
-                                in.tel_data.data,
-                                az_off,
-                                el_off,
-                                std::string{"altaz"},
-                                in.pointing_offsets_arcsec.data,
-                                map_grouping);
+                            auto [lat, lon] = engine_utils::detector_sample_pointing(
+                                in, calib.apt, det_index, "altaz", map_grouping);
                             double source_lat = 0.0;
                             double source_lon = 0.0;
                             resolve_mask_center_rad(in, calib, map_grouping, det_index,
@@ -3233,6 +3238,10 @@ template <TCProc::SourceType source_type, TCDataKind tcdata_t, typename Derived,
 void TCProc::add_gaussian(TCData<tcdata_t, Eigen::MatrixXd> &in, Eigen::DenseBase<Derived> &params, std::string &pixel_axes,
                           std::string &map_grouping, apt_t &apt, double pixel_size_rad, Eigen::Index n_rows, Eigen::Index n_cols) {
 
+    in.require_bound_beam_support(apt);
+    if (in.beam_native_support) {
+        throw std::logic_error("Detector BEAM native-time Gaussian feedback is unqualified; enable FRUIT map feedback");
+    }
     Eigen::Index n_dets = in.scans.data.cols();
     Eigen::Index n_pts = in.scans.data.rows();
 
@@ -3345,17 +3354,14 @@ auto TCProc::mask_region(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &calib, 
     // copy of tel data
     std::map<std::string, Eigen::VectorXd> tel_data_copy;
 
-    // populate copy of tel data
-    for (const auto &[key,val]: in.tel_data.data) {
-        tel_data_copy[key] = in.tel_data.data[key].segment(0,n_pts);
-    }
-
     // copy of pointing offsets
     std::map<std::string, Eigen::VectorXd> pointing_offset_copy;
 
-    // populate copy of pointing offsets
-    for (const auto &[key,val]: in.pointing_offsets_arcsec.data) {
-        pointing_offset_copy[key] = in.pointing_offsets_arcsec.data[key].segment(0,n_pts);
+    if (!in.beam_native_support) {
+        for (const auto &[key,val]: in.tel_data.data)
+            tel_data_copy[key] = val.head(n_pts);
+        for (const auto &[key,val]: in.pointing_offsets_arcsec.data)
+            pointing_offset_copy[key] = val.head(n_pts);
     }
 
     // make a copy of the timestream flags
@@ -3366,12 +3372,8 @@ auto TCProc::mask_region(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &calib, 
         // current detector index in apt
         auto det_index = i + start_index;
 
-        double az_off = calib.apt["x_t"](det_index);
-        double el_off = calib.apt["y_t"](det_index);
-
-        // calc tangent plane pointing
-        auto [lat, lon] = engine_utils::calc_det_pointing(tel_data_copy, az_off, el_off, pixel_axes,
-                                                          pointing_offset_copy, map_grouping);
+        auto [lat, lon] = engine_utils::detector_sample_pointing(
+            in, calib.apt, det_index, pixel_axes, map_grouping, tel_data_copy, pointing_offset_copy);
 
         double source_lat = 0.0;
         double source_lon = 0.0;

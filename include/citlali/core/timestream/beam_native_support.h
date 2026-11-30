@@ -34,6 +34,10 @@ struct BeamSample {
     double az_rad = unavailable;
     double el_rad = unavailable;
     BeamAssociation association = BeamAssociation::missing;
+    // Corrected telescope encoder coordinates. The tangent-plane offsets
+    // above are appropriate for sky masks, but not an elevation for airmass.
+    double actual_az_rad = unavailable;
+    double actual_el_rad = unavailable;
 };
 
 class BeamScanSupport {
@@ -135,11 +139,18 @@ public:
             const auto offsets = timing.offsets.evaluate_at(times);
             const auto &az = telescope.tel_data.at("az_phys");
             const auto &el = telescope.tel_data.at("alt_phys");
+            const auto actual_az = telescope.tel_data.at("TelAzAct") -
+                                   telescope.tel_data.at("TelAzCor");
+            const auto actual_el = telescope.tel_data.at("TelElAct") -
+                                   telescope.tel_data.at("TelElCor");
             for (std::size_t k = 0; k < slots.size(); ++k) {
                 auto &s = samples[slots[k]];
+                s.actual_az_rad = actual_az(k);
+                s.actual_el_rad = actual_el(k);
                 s.az_rad = az(k) + offsets.at("az")(k) * ASEC_TO_RAD;
                 s.el_rad = el(k) + offsets.at("alt")(k) * ASEC_TO_RAD;
-                if (!std::isfinite(s.az_rad) || !std::isfinite(s.el_rad))
+                if (!std::isfinite(s.az_rad) || !std::isfinite(s.el_rad) ||
+                    !std::isfinite(s.actual_el_rad) || !std::isfinite(s.actual_az_rad))
                     throw std::logic_error("Nonfinite BEAM native sky position");
             }
         }
@@ -156,15 +167,52 @@ public:
     }
 
     template<class Apt, class Flags>
-    std::tuple<Eigen::VectorXd,Eigen::VectorXd> detector_pointing(
-        const Apt &apt, Eigen::Index det, const Flags &flags) const {
+    int detector_network(const Apt &apt, Eigen::Index det, const Flags &flags) const {
         const auto &d = detectors_.at(det);
         if (apt.at("uid")(det) != d.uid || apt.at("nw")(det) != d.nw ||
             apt.at("kids_tone")(det) != d.channel || flags.size() != rows_) {
-            throw std::logic_error("BEAM map columns differ from native timing support");
+            throw std::logic_error("BEAM detector columns differ from native timing support");
         }
+        return d.nw;
+    }
+
+    const Samples &network_samples(int nw) const { return by_network_.at(nw); }
+
+    // The producer binds this detector-column order to the acquisition APT.
+    int bound_detector_network(Eigen::Index det) const { return detectors_.at(det).nw; }
+    Eigen::Index detector_count() const { return static_cast<Eigen::Index>(detectors_.size()); }
+
+    static bool consecutive(const BeamSample &left, const BeamSample &right) {
+        return left.association == BeamAssociation::pointed &&
+               right.association == BeamAssociation::pointed &&
+               right.native_row == left.native_row + 1;
+    }
+
+    // Estimate the network period from adjacent occurrences in the supplied
+    // storage rows. Endpoints across absent/ambiguous samples have no vote.
+    double network_period_sec(int nw, Eigen::Index start, Eigen::Index count) const {
+        if (start < 0 || count < 0 || start > rows_ || count > rows_ - start)
+            throw std::out_of_range("Invalid BEAM network period range");
+        const auto &samples = network_samples(nw);
+        double elapsed = 0.0;
+        Eigen::Index pairs = 0;
+        for (Eigen::Index i = start+1; i < start+count; ++i) {
+            if (!consecutive(samples[i-1],samples[i])) continue;
+            const double dt = samples[i].unix_sec-samples[i-1].unix_sec;
+            if (!std::isfinite(dt) || dt <= 0.0)
+                throw std::logic_error("Invalid BEAM native sampling interval");
+            elapsed += dt;
+            ++pairs;
+        }
+        return pairs > 0 ? elapsed / static_cast<double>(pairs) : BeamSample::unavailable;
+    }
+
+    template<class Apt, class Flags>
+    std::tuple<Eigen::VectorXd,Eigen::VectorXd> detector_pointing(
+        const Apt &apt, Eigen::Index det, const Flags &flags) const {
+        const auto nw = detector_network(apt, det, flags);
         Eigen::VectorXd lat(rows_), lon(rows_);
-        const auto &samples = by_network_.at(d.nw);
+        const auto &samples = network_samples(nw);
         for (Eigen::Index i = 0; i < rows_; ++i) {
             const auto &s = samples[i];
             if (s.association != BeamAssociation::pointed && !flags(i))

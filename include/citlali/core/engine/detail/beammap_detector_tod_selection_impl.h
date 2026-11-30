@@ -8,9 +8,16 @@
 #include <citlali/core/engine/detail/beammap_detector_tod_output_helpers.h>
 #include <citlali/core/pipeline/reduction_config_accessors.h>
 
+#include <citlali/core/engine/detail/beammap_detector_tod_native.h>
+
 #include <map>
 #include <stdexcept>
 #include <vector>
+
+bool Beammap::detector_tod_uses_native_time() const {
+    return alignment.beam_observation_timing || calib.apt.contains(independent_beam::excluded) ||
+           std::any_of(ptcs.begin(), ptcs.end(), [](const auto &chunk) { return bool(chunk.beam_native_support); });
+}
 
 Beammap::BeammapDetectorTodPreflight
 Beammap::prepare_detector_specific_ptc_tod_output() {
@@ -53,6 +60,13 @@ Beammap::prepare_detector_specific_ptc_tod_output() {
 Beammap::BeammapDetectorTodPointingSamples
 Beammap::sample_detector_tod_pointing(Eigen::Index n_scans) {
     BeammapDetectorTodPointingSamples samples;
+    if (detector_tod_uses_native_time()) {
+        if (n_scans != static_cast<Eigen::Index>(ptcs.size()) ||
+            !citlali::config::is_altaz_map_pixel_axes(telescope.pixel_axes))
+            throw std::logic_error("Detector TOD requires native AltAz PTC scans");
+        samples.valid = true;
+        return samples;
+    }
     auto [sampled_indices, sampled_scan] =
         beammap_detector_tod_selection::sampled_scan_samples(
             telescope.scan_indices, telescope.tel_data, n_scans);
@@ -113,6 +127,7 @@ Beammap::make_detector_tod_selections(
         static_cast<std::size_t>(calib.n_dets), 0);
 
     std::map<Eigen::Index, Eigen::Index> center_scan_counts;
+    const bool use_native = detector_tod_uses_native_time();
     std::vector<double> center_distances;
     center_distances.reserve(static_cast<std::size_t>(calib.n_dets));
 
@@ -136,8 +151,10 @@ Beammap::make_detector_tod_selections(
         }
 
         std::vector<double> distances_arcsec;
-        const Eigen::Index center_scan =
-            beammap_detector_tod_selection::scan_distances_for_detector_source(
+        const Eigen::Index center_scan = use_native
+            ? beammap_detector_tod_selection::native_scan_distances(
+                ptcs, calib.apt, det, x_arcsec, y_arcsec, distances_arcsec)
+            : beammap_detector_tod_selection::scan_distances_for_detector_source(
                 det, x_arcsec, y_arcsec, n_scans,
                 pointing_samples.n_sampled, pointing_samples.sampled_scan,
                 pointing_samples.sampled_tel_data,
@@ -145,9 +162,10 @@ Beammap::make_detector_tod_selections(
                 telescope.pixel_axes, pointing_samples.pointing_offsets,
                 citlali::pipeline::mapmaking_config(*this).grouping,
                 distances_arcsec);
-        selections.det_center_scan_index[static_cast<std::size_t>(det)] =
-            static_cast<int>(center_scan + 1);
-        center_scan_counts[center_scan]++;
+        if (center_scan >= 0 && center_scan < n_scans) {
+            selections.det_center_scan_index[static_cast<std::size_t>(det)] = static_cast<int>(center_scan + 1);
+            center_scan_counts[center_scan]++;
+        }
         if (center_scan >= 0 && center_scan < n_scans &&
             std::isfinite(distances_arcsec[static_cast<std::size_t>(center_scan)])) {
             selections.det_center_distance_arcsec[static_cast<std::size_t>(det)] =
@@ -168,6 +186,7 @@ Beammap::make_detector_tod_selections(
                 selections.slot_source_distance_arcsec);
             slot++;
         }
+        if (center_scan < 0) continue;
         for (const auto scan_index :
              beammap_detector_tod_selection::dense_scan_window(
                  center_scan, n_dense, n_scans)) {
