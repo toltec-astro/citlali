@@ -2800,8 +2800,8 @@ TEST(IndependentBeamInputs, RejectsWrongAcquisitionAndKeepsNativeGaps) {
     a.common_time=times;
     auto wrong=cal;
     wrong.apt["uid"](0)=94;
-    EXPECT_THROW(bind(wrong,a,packet,20.),std::runtime_error);
-    bind(cal,a,packet,20.);
+    EXPECT_THROW(bind(wrong,a,packet,20.,{0}),std::runtime_error);
+    bind(cal,a,packet,20.,{0});
     EXPECT_EQ(cal.apt["flag"](0),1.);
     EXPECT_EQ(cal.apt[center_az](1),19.);
     EXPECT_EQ(cal.apt["duplicate_tone"](1),0.);
@@ -2815,7 +2815,7 @@ TEST(IndependentBeamInputs, RejectsWrongAcquisitionAndKeepsNativeGaps) {
     chunk.flags.data(1,1)=true;
     chunk.scan_indices.data.resize(4);
     chunk.scan_indices.data << 1,3,1,3;
-    consume(chunk,a,cal,packet,1.);
+    consume(chunk,a,cal,packet,1.,{0});
     EXPECT_TRUE(chunk.flags.data.col(0).all());
     EXPECT_FALSE(chunk.flags.data(0,1));
     EXPECT_DOUBLE_EQ(chunk.scans.data(0,1),-4.);
@@ -2826,7 +2826,7 @@ TEST(IndependentBeamInputs, RejectsWrongAcquisitionAndKeepsNativeGaps) {
     std::ofstream(folder/"0.ok.u8",std::ios::binary).write(
         reinterpret_cast<const char*>(good.data()),good.size());
     chunk.flags.data.setConstant(false);
-    consume(chunk,a,cal,packet,1.);
+    consume(chunk,a,cal,packet,1.,{0});
     EXPECT_TRUE(chunk.flags.data(0,1));
 }
 }
@@ -2882,7 +2882,7 @@ void set_raw_trajectory(engine::Telescope &telescope, int direction, double rate
 }
 
 void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_displacement,
-              double lookup_sec = 0., int first_nw0_displacement = -2, int first_nw1_displacement = 3) {
+              double lookup_sec = 0., int first_nw0_displacement = -2, int first_nw1_displacement = 3, bool sparse = false) {
     SCOPED_TRACE(::testing::Message() << "slew=" << direction << " equal_clocks=" << equal_clocks
                                      << " sample_rate_hz=" << rate_hz);
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -2898,12 +2898,16 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     auto &cal = beam.calib;
     auto &alignment = beam.alignment;
     auto &telescope = beam.telescope;
+    const int lo = sparse ? 9 : 0;
+    const int hi = sparse ? 12 : 1;
+    const std::vector<Eigen::Index> clock_ids = sparse ? std::vector<Eigen::Index>{hi,lo}
+                                                       : std::vector<Eigen::Index>{lo,hi};
     cal.n_dets = cal.n_nws = 2;
     cal.n_arrays = 1;
     cal.run_hwpr = false;
-    cal.nw_limits = {{0, {0, 1}}, {1, {1, 2}}};
+    cal.nw_limits = {{lo, {0, 1}}, {hi, {1, 2}}};
     cal.array_limits = {{0, {0, 2}}};
-    cal.apt["nw"] = Eigen::Vector2d(0, 1);
+    cal.apt["nw"] = Eigen::Vector2d(lo, hi);
     cal.apt["uid"] = Eigen::Vector2d(31, 85);
     cal.apt["tone_freq"] = Eigen::Vector2d(600e6, 700e6);
     for (const auto *key : {"array", "flag", "x_t", "y_t", "kids_tone", "duplicate_tone"})
@@ -2915,25 +2919,26 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     alignment.network_times = {
         unix_times({-period + earlier, earlier, period + earlier, 2.0 * period + earlier}),
         unix_times({-period + later, later, 2.0 * period + later})};
+    if (sparse) std::swap(alignment.network_times[0],alignment.network_times[1]);
     // NW1 really lacks its third packet. No masked placeholder in the native files.
     independent_beam::Inputs packet{folder, {}, {}};
-    packet.networks[0] = independent_beam::Network{{{31,0,0,1,0,0}},1};
-    packet.networks[1] = independent_beam::Network{{{85,1,0,1,0,0}},1};
+    packet.networks[lo] = independent_beam::Network{{{31,lo,0,1,0,0}},1};
+    packet.networks[hi] = independent_beam::Network{{{85,hi,0,1,0,0}},1};
     const std::vector<std::vector<double>> signal{{900, 11, -15, 901}, {902, 21, 903}};
     for (int net = 0; net < 2; ++net) {
-        const auto dir = folder / ("nw" + std::to_string(net));
+        const auto dir = folder / ("nw" + std::to_string(net == 0 ? lo : hi));
         ASSERT_TRUE(std::filesystem::create_directory(dir));
         write_native(dir / "0.xs.f64", signal[net]);
         write_native(dir / "0.ok.u8", std::vector<unsigned char>(signal[net].size(), 1));
     }
-    independent_beam::bind(cal, alignment, packet, 0.0);
+    independent_beam::bind(cal, alignment, packet, 0.0, clock_ids);
     set_raw_trajectory(telescope, direction, rate_hz);
     citlali::pipeline::NativePointingOffsetsArcsec origin;
     for (const auto *axis : {"az", "alt"}) origin[axis] = Eigen::VectorXd::Zero(1);
     independent_beam::BeamObservationTiming timing{
         137758, citlali::pipeline::RawTelescopeTrajectory{telescope.tel_data},
         citlali::pipeline::NativePointingOffsetModel{origin, unix_times({-0.03, 0.04})},
-        std::vector<Eigen::Index>{0,1}, 0, 2, lookup_sec};
+        clock_ids, 0, 2, lookup_sec};
     citlali::pipeline::interpolate_telescope_data_to_common_time(
         telescope.tel_data, alignment.common_time, true);
     telescope.calc_tan_pointing();
@@ -2978,12 +2983,12 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     EXPECT_EQ(ptc.beam_native_support->scope().scan, 2);
     for (const auto [net, row, physical] :
          {std::tuple{0, 0, 1}, std::tuple{0, 1, 2}, std::tuple{1, 0, 1}}) {
-        const auto &support = ptc.beam_native_support->sample(net, row);
+        const auto &support = ptc.beam_native_support->sample(net == 0 ? lo : hi, row);
         EXPECT_EQ(support.native_row, physical);
-        EXPECT_DOUBLE_EQ(support.unix_sec, alignment.network_times[net](physical));
+        EXPECT_DOUBLE_EQ(support.unix_sec, alignment.network_times[sparse ? 1-net : net](physical));
         EXPECT_DOUBLE_EQ(support.residual_sec, support.unix_sec - alignment.common_time(row + 1));
     }
-    const auto &missing = ptc.beam_native_support->sample(1, 1);
+    const auto &missing = ptc.beam_native_support->sample(hi, 1);
     EXPECT_EQ(missing.native_row, -1);
     EXPECT_FALSE(std::isfinite(missing.unix_sec));
     ptc.weights.data = Eigen::Vector2d(2.0, 3.0);
@@ -3043,6 +3048,17 @@ TEST(BeamNativeTime, CoincidentClocksReproduceTickPixels) { exercise(1, true, 10
 TEST(BeamNativeTime, Neptune137758Cadence) {
     // (8.192 - 2) ms at +100 arcsec/s puts the second NW0 sample at +0.6192 arcsec.
     exercise(1, false, 122.0703125, 6);
+}
+
+TEST(BeamSparseNetwork, ShiftedForwardSparseReorderedClocksAndGap) {
+    exercise(+1, false, 122.0703125, 23, .016384, 14, 19, true);
+}
+TEST(BeamSparseNetwork, ShiftedReverseSparseReorderedClocksAndGap) {
+    exercise(-1, false, 122.0703125, 23, .016384, 14, 19, true);
+}
+TEST(BeamSparseNetwork, RejectsMissingAndDuplicateClockIds) {
+    EXPECT_THROW(independent_beam::beam_clock_slot({9,12}, 10), std::invalid_argument);
+    EXPECT_THROW(independent_beam::beam_clock_slot({9,9}, 9), std::invalid_argument);
 }
 
 }  // namespace beam_time_test

@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <algorithm>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -34,6 +36,14 @@ struct BeamObservationTiming {
     int acquisition_scan = 0;
     double pointing_lookup_offset_sec = 0.;
 };
+
+// Clocks follow raw-file slots. Packet paths, native masks and calibration rows use physical IDs.
+inline std::size_t beam_clock_slot(const std::vector<Eigen::Index> &ids, int physical_nw) {
+    auto it = std::find(ids.begin(), ids.end(), physical_nw);
+    if (it == ids.end() || std::find(std::next(it), ids.end(), physical_nw) != ids.end())
+        throw std::invalid_argument("Missing or repeated physical network in BEAM hardware clock list");
+    return static_cast<std::size_t>(it - ids.begin());
+}
 
 enum class BeamAssociation { missing, ambiguous, outside_pointing, pointed };
 struct BeamSample {
@@ -84,11 +94,7 @@ public:
                 throw std::invalid_argument("Incomplete BEAM acquisition identity columns");
         }
         for (const auto &[nw, net] : inputs.networks) {
-            // The pinned packet reader indexes alignment.network_times by physical NW.
-            if (nw < 0 || static_cast<std::size_t>(nw) >= timing.network_ids.size() ||
-                timing.network_ids[nw] != nw) {
-                throw std::invalid_argument("BEAM packet network differs from raw input order");
-            }
+            beam_clock_slot(timing.network_ids, nw);
             const auto [begin,end] = cal.nw_limits.at(nw);
             if (begin != static_cast<Eigen::Index>(detectors_.size()) ||
                 end > cal.n_dets || end - begin != static_cast<Eigen::Index>(net.rows.size())) {

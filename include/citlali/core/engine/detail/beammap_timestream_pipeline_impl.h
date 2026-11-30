@@ -47,8 +47,11 @@ void Beammap::timestream_pipeline(
         citlali::config::is_altaz_map_pixel_axes(telescope.pixel_axes) && citlali::pipeline::fruit_loops_config(*this).enabled,
         "expected the 15 arcsecond full-weight altaz detector FRUIT trial");
     // Bind the original acquisition columns before scan workers copy the APT.
+    if (!alignment.beam_observation_timing)
+        throw std::logic_error("Missing file-slot to physical-network binding");
     independent_beam::bind(calib, alignment, independent_beam::read_inputs(),
-        citlali::pipeline::raw_time_chunk_config(*this).flagging.delta_f_min_Hz);
+        citlali::pipeline::raw_time_chunk_config(*this).flagging.delta_f_min_Hz,
+        alignment.beam_observation_timing->network_ids);
     // progress bar
     tula::logging::progressbar pb(
         [&](const auto &msg) { logger->info("{}", msg); }, 100, "RTC progress ");

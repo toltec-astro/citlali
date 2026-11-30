@@ -96,7 +96,7 @@ inline constexpr auto center_el = "_commissioning_protect_el_arcsec";
 inline constexpr auto excluded = "_commissioning_excluded";
 
 template<class Calib, class Align>
-void bind(Calib &cal, const Align &align, const Inputs &data, double min_spacing) {
+void bind(Calib &cal, const Align &align, const Inputs &data, double min_spacing, const std::vector<Eigen::Index> &clock_ids) {
     static_assert(std::endian::native == std::endian::little && sizeof(double)==8 &&
                   std::numeric_limits<double>::is_iec559);
     const auto n = cal.n_dets;
@@ -106,18 +106,16 @@ void bind(Calib &cal, const Align &align, const Inputs &data, double min_spacing
     apt[center_el] = Eigen::VectorXd::Constant(n,nan);
     apt[excluded] = Eigen::VectorXd::Zero(n);
     require(data.networks.size() == cal.nw_limits.size() &&
-            align.network_times.size() == data.networks.size(), "raw/APT network count mismatch");
+            align.network_times.size() == data.networks.size() && clock_ids.size() == data.networks.size(), "raw/APT network count mismatch");
     Eigen::Index offset = 0;
     for (const auto &[nw, net] : data.networks) {
         const auto [begin,end] = cal.nw_limits.at(nw);
-        // Reconstructed clock vector follows the verified input network order.
-        // The commissioning launcher restricts inputs to an ordered contiguous
-        // prefix from NW0; fail closed for a different ordering.
-        require(nw >= 0 && static_cast<std::size_t>(nw) < align.network_times.size()
+        const auto slot = beam_clock_slot(clock_ids,nw);
+        require(nw >= 0
                 && begin == offset && end-begin == static_cast<Eigen::Index>(net.rows.size())
                 && end <= n, "unexpected acquisition layout");
         offset = end;
-        const auto &raw = align.network_times.at(nw);
+        const auto &raw = align.network_times.at(slot);
         require(raw.size() > 1 && raw.allFinite() && std::is_sorted(raw.data(),raw.data()+raw.size()),
                 "invalid raw network clock");
         const auto prefix = data.packets / ("nw" + std::to_string(nw));
@@ -164,7 +162,7 @@ std::vector<T> read_rows(const std::filesystem::path &file, std::size_t first, s
 
 template<class Rtc, class Align, class Calib, class Selected, class Ambiguous>
 void consume_selected_rows(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs,
-                           Selected selected, Ambiguous ambiguous) {
+                           const std::vector<Eigen::Index> &clock_ids, Selected selected, Ambiguous ambiguous) {
     require(fs>0 && std::isfinite(fs),"invalid sampling rate");
     auto &x=r.scans.data;
     auto &flags=r.flags.data;
@@ -173,7 +171,7 @@ void consume_selected_rows(Rtc &r,const Align &a,const Calib &cal,const Inputs &
             && flags.rows()==x.rows() && flags.cols()==x.cols(),"sample window mismatch");
     const double half=.5/fs;
     for (const auto &[nw,net] : data.networks) {
-        const auto &raw=a.network_times.at(nw);
+        const auto &raw=a.network_times.at(beam_clock_slot(clock_ids,nw));
         const auto [begin,end]=cal.nw_limits.at(nw);
         Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> native=flags.middleCols(begin,end-begin);
         flags.middleCols(begin,end-begin).setConstant(true);
@@ -218,15 +216,15 @@ void consume_selected_rows(Rtc &r,const Align &a,const Calib &cal,const Inputs &
 // Only the archived input-ledger fixture has a packet-only Chunk type.
 template<class Rtc, class Align, class Calib>
 requires (!requires(Rtc r) { r.beam_native_support; })
-void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs) {
-    consume_selected_rows(r,a,cal,data,fs,[](auto...){return true;},[](auto...){});
+void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs,const std::vector<Eigen::Index> &clock_ids) {
+    consume_selected_rows(r,a,cal,data,fs,clock_ids,[](auto...){return true;},[](auto...){});
 }
 
 template<class Rtc, class Align, class Calib>
 void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs,
              const BeamObservationTiming &timing) {
     auto support = std::make_shared<BeamScanSupport>(timing,data,cal,r.scans.data.rows());
-    consume_selected_rows(r,a,cal,data,fs,[&](int nw, Eigen::Index i, Eigen::Index row,
+    consume_selected_rows(r,a,cal,data,fs,timing.network_ids,[&](int nw, Eigen::Index i, Eigen::Index row,
                                               double native_time, double grid_time) {
         return support->assign(timing,nw,i,row,native_time,grid_time);
     },[&](int nw,Eigen::Index i) { support->mark_ambiguous(nw,i); });
