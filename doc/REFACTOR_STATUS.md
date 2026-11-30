@@ -1,3 +1,16 @@
+## Native network time applies to all modes — 2026-11-29
+
+Grant extended the existing network-time requirement to all new refactor work,
+including experimental reductions on pinned binaries. The Neptune 137758 BEAM
+bridge used each network's hardware clock to select samples, then evaluated
+pointing on a shared grid. Reassigning the same saved samples at native times
+reduced the NW1–NW2 difference from 4.53 ms to 0.24 ms. The median
+right-minus-left timing equivalent across the 1,702 paired detectors was
+−17.32 ms. These values describe a post-cleaning pointing comparison. A
+native-time detector BEAM reduction remains pending route
+implementation and owner-run evidence at the mapmaker.
+[Timing rule and regression case](SCIENTIFIC_CONVENTIONS.md#native-network-time)
+
 ## Ordinary SCIENCE M0 post-notch repair accepted — 2026-11-18
 
 Grant accepted the RTC post-notch change at `fc0bfcdc8` for ordinary SCIENCE

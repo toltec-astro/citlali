@@ -10,6 +10,44 @@ Current bright-POINT development execution and ownership are documented in
 BASE-POINT route supersedes historical statements below that MAP or FRUIT is
 unconnected. Other package unavailability and scientific boundaries remain.
 
+## Native network time
+
+On 2026-11-29 the scientific owner extended the timing rule to **all
+citlali-refactor work**. It applies to BEAM, POINT,
+SCIENCE and OOF, including one-off bridges, replay of saved products and
+external diagnostics. Carry the observation, physical readout network, native
+sample occurrence, reconstructed time and validity to the consumer. Evaluate
+telescope pointing at that time. Whenever sampling changes,
+carry the defined per-network output time and the contributing native support.
+Mark missing or ambiguous associations unavailable. [ADR 0018](adr/0018-network-specific-timing-and-common-analysis-grid.md)
+
+Only an operation whose estimate requires simultaneous measurements from
+multiple networks may request a common analysis grid. Name that operation
+(for example, array-wide PCA) and retain the source network, occurrence,
+time, validity and assignment residual for each association. Downstream
+sample-to-sky association must still use the applicable network time.
+
+**Qualification.** Bind the executable or patched source, mode, and actual
+sample-to-pointing and map paths to owner-run evidence. Exercise the affected
+consumer through its normal entry point with moving pointing and distinct
+network clock phases. For example, on a locally linear +100 arcsec/s scan
+in tangent-plane Az,
+give two networks samples at −2 ms and +3 ms relative to the same grid tick.
+With identical detector offsets their expected Az displacements from the
+tick are −0.20″ and +0.30″. Reversing the scan reverses both signs. Trace
+the positions actually supplied to accumulation, or use a map grid and kernel
+that distinguish both displacements from the tick position. A naïve grid with
+0.10″ pixels centered on that tick resolves all three positions. A missing occurrence
+on one network must contribute zero weight there while the valid network
+retains its contribution. A test that reads the hardware timestamps but
+places both samples at the grid-tick pointing must fail.
+
+Before a new science run, cite qualification for the selected route or label
+the run as an explicit timing qualification experiment. Record known
+shared-grid products as historical comparison controls. A sky-measured
+timing residual is diagnostic evidence. Applying a clock correction requires
+a separate calibration decision.
+
 
 ## Canonical compact APT v2 governing rule
 

@@ -16,6 +16,17 @@ State the execution owner in preflight and every delegated review. Report
 unexecuted gates as pending; never infer a pass or integrate from preparation.
 No direct Unity access or GitHub push is authorized by this rule.
 
+## Citlali-refactor native network time — owner directive 2026-11-29
+
+Apply [Native network time](doc/SCIENTIFIC_CONVENTIONS.md#native-network-time)
+to all modes, including pinned binaries, bridges, saved timestream replays and
+standalone diagnostics. Before staging new science, identify the executable,
+mode and actual path from network sample to telescope pointing. Cite the
+consumer-level timing check for that path. A run to qualify a changed path
+must be identified as such and exercise distinct network sample phases with
+moving pointing. Treat shared-tick or unverified pointing as ineligible for
+new native-time science. Label historical shared-grid comparisons explicitly.
+
 ## Unity working directories — owner directive 2026-11-17
 
 Place new TolTEC work on Unity in the relevant commissioning directory, the
