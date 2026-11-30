@@ -2881,7 +2881,8 @@ void set_raw_trajectory(engine::Telescope &telescope, int direction, double rate
     telescope.tel_header["Header.Source.Dec"] = Eigen::VectorXd::Zero(1);
 }
 
-void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_displacement) {
+void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_displacement,
+              double lookup_sec = 0., int first_nw0_displacement = -2, int first_nw1_displacement = 3) {
     SCOPED_TRACE(::testing::Message() << "slew=" << direction << " equal_clocks=" << equal_clocks
                                      << " sample_rate_hz=" << rate_hz);
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -2932,7 +2933,7 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     independent_beam::BeamObservationTiming timing{
         137758, citlali::pipeline::RawTelescopeTrajectory{telescope.tel_data},
         citlali::pipeline::NativePointingOffsetModel{origin, unix_times({-0.03, 0.04})},
-        std::vector<Eigen::Index>{0,1}, 0, 2};
+        std::vector<Eigen::Index>{0,1}, 0, 2, lookup_sec};
     citlali::pipeline::interpolate_telescope_data_to_common_time(
         telescope.tel_data, alignment.common_time, true);
     telescope.calc_tan_pointing();
@@ -2994,7 +2995,8 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     map.map_grouping = "detector";
     map.parallel_policy = "seq";
     map.n_rows = 3;
-    map.n_cols = 2 * middle_column + 1;
+    const int origin_column = lookup_sec == 0. ? middle_column : 2 * middle_column;
+    map.n_cols = 2 * origin_column + 1;
     map.pixel_size_rad = pixel_rad;
     citlali::pipeline::allocate_map_matrices(map, 2, false, false, false, false);
     std::vector<int> scan_in{0}, scan_out(1);
@@ -3009,9 +3011,9 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     accumulate();
     ASSERT_EQ(visited, 1);
     // Independent analytic pixel oracle including the gap, sign and RTC trim.
-    const int first0 = middle_column + direction * (equal_clocks ? 0 : -2);
-    const int second0 = middle_column + direction * second_nw0_displacement;
-    const int first1 = middle_column + direction * (equal_clocks ? 0 : 3);
+    const int first0 = origin_column + direction * (equal_clocks ? 0 : first_nw0_displacement);
+    const int second0 = origin_column + direction * second_nw0_displacement;
+    const int first1 = origin_column + direction * (equal_clocks ? 0 : first_nw1_displacement);
     auto weights0 = Eigen::MatrixXd::Zero(map.n_rows, map.n_cols).eval();
     auto weights1 = weights0;
     auto numerator0 = weights0;
@@ -3053,3 +3055,6 @@ TEST(BeamNativeTime, Neptune137758Cadence) {
 #include "beam_processing_cycle.inc"
 #include "beam_processing_selection.inc"
 #include "beam_processing_export.inc"
+#include "beam_offset_fixture.inc"
+
+#include "apt_crossing_fixture.inc"

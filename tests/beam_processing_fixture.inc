@@ -10,7 +10,7 @@ void setup(Beammap &beam, Chunk &chunk, int rows, int detectors_per_network = 1,
            int direction = 1, int gap = -1, bool coincident = false,
            std::function<void(engine::Telescope &)> customize = {},
            std::function<double(int, int)> phase_adjust = {},
-           double telescope_rate_hz = rate_hz) {
+           double telescope_rate_hz = rate_hz, double lookup_sec = 0.) {
     auto &cal = beam.calib;
     const int cols = 2 * detectors_per_network;
     cal.n_dets = cols;
@@ -40,7 +40,7 @@ void setup(Beammap &beam, Chunk &chunk, int rows, int detectors_per_network = 1,
     auto &raw = tel.tel_data;
     const double epoch = beam_time_test::epoch;
     auto &times = raw.at("TelTime");
-    const auto telescope_end = static_cast<int>(std::ceil(rows * period_sec * telescope_rate_hz));
+    const auto telescope_end = static_cast<int>(std::ceil((rows * period_sec + lookup_sec) * telescope_rate_hz));
     times = Eigen::VectorXd::LinSpaced(telescope_end + 2, -1., double(telescope_end)).array()
             / telescope_rate_hz + epoch;
     for (auto &[key, values] : raw) {
@@ -57,7 +57,7 @@ void setup(Beammap &beam, Chunk &chunk, int rows, int detectors_per_network = 1,
     independent_beam::BeamObservationTiming timing{
         137758, citlali::pipeline::RawTelescopeTrajectory{raw},
         citlali::pipeline::NativePointingOffsetModel{origin, Eigen::Vector2d(times(0), times(times.size()-1))},
-        {0, 1}, 0, 2};
+        {0, 1}, 0, 2, lookup_sec};
     Eigen::VectorXd ticks = Eigen::VectorXd::LinSpaced(rows, 0., double(rows-1)).array() * period_sec + epoch;
     auto support = std::make_shared<independent_beam::BeamScanSupport>(timing, packet, cal, rows);
     chunk.index.data = 0;

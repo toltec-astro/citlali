@@ -1,6 +1,7 @@
 #pragma once
 
 #include <type_traits>
+#include <cstdlib>
 #include <optional>
 #include <citlali/core/pipeline/telescope_pointing_operations.h>
 #include <citlali/core/timestream/beam_native_support.h>
@@ -410,7 +411,8 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
                 static_cast<int>(beam_scope->observation),
                 citlali::pipeline::RawTelescopeTrajectory{std::move(trajectory)},
                 citlali::pipeline::NativePointingOffsetModel{engine().pointing_offsets.arcsec, std::move(bounds)},
-                nw_ids, static_cast<int>(beam_scope->subobservation), static_cast<int>(beam_scope->scan)});
+                nw_ids, static_cast<int>(beam_scope->subobservation), static_cast<int>(beam_scope->scan),
+                independent_beam::parse_pointing_lookup_offset_sec(std::getenv("BEAM_POINTING_LOOKUP_OFFSET_US"))});
     }
 
     // build a network-keyed mask table for downstream flagging

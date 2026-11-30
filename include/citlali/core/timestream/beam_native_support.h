@@ -10,11 +10,20 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 namespace independent_beam {
+
+// This commissioning comparison has exactly two arms. Units in the launch
+// environment are integer microseconds. Do not reuse a network-clock offset.
+inline double parse_pointing_lookup_offset_sec(const char *value) {
+    if (!value || std::string_view(value) == "0") return 0.;
+    if (std::string_view(value) == "16384") return 0.016384;
+    throw std::invalid_argument("BEAM_POINTING_LOOKUP_OFFSET_US must be 0 or 16384");
+}
 
 struct BeamObservationTiming {
     int observation;
@@ -23,6 +32,7 @@ struct BeamObservationTiming {
     std::vector<Eigen::Index> network_ids;  // measured RoachIndex in file order
     int subobservation = 0;
     int acquisition_scan = 0;
+    double pointing_lookup_offset_sec = 0.;
 };
 
 enum class BeamAssociation { missing, ambiguous, outside_pointing, pointed };
@@ -48,16 +58,23 @@ class BeamScanSupport {
     std::map<int, Samples> by_network_;
     std::vector<Detector> detectors_;
     Eigen::Index rows_;
+    double pointing_lookup_offset_sec_;
 
-    BeamScanSupport(citlali::pipeline::NativeObservationScope scope, Eigen::Index rows)
-        : scope_(scope), rows_(rows) {}
+    BeamScanSupport(citlali::pipeline::NativeObservationScope scope, Eigen::Index rows,
+                    double pointing_lookup_offset_sec)
+        : scope_(scope), rows_(rows), pointing_lookup_offset_sec_(pointing_lookup_offset_sec) {}
+
+    double pointing_time(double native_unix_sec) const {
+        return native_unix_sec + pointing_lookup_offset_sec_;
+    }
 
 public:
     template<class Inputs, class Calib>
     BeamScanSupport(const BeamObservationTiming &timing, const Inputs &inputs,
                     const Calib &cal, Eigen::Index rows)
         : BeamScanSupport(citlali::pipeline::NativeObservationScope{
-              timing.observation, timing.subobservation, timing.acquisition_scan}, rows) {
+              timing.observation, timing.subobservation, timing.acquisition_scan}, rows,
+              timing.pointing_lookup_offset_sec) {
         if (rows <= 0 || inputs.networks.empty() ||
             inputs.networks.size() != timing.network_ids.size() || cal.n_dets <= 0) {
             throw std::invalid_argument("Invalid BEAM native timing domain");
@@ -92,6 +109,7 @@ public:
     }
 
     auto obsnum() const { return scope_.observation; }
+    double pointing_lookup_offset_sec() const { return pointing_lookup_offset_sec_; }
     const auto &scope() const { return scope_; }
     const BeamSample &sample(int nw, Eigen::Index i) const { return by_network_.at(nw).at(i); }
 
@@ -108,9 +126,10 @@ public:
         s.association = BeamAssociation::outside_pointing;
         const auto &model = timing.offsets;
         const auto &limits = model.support_times_unix_sec();
-        if (utc < timing.trajectory.support_start_unix_sec() ||
-            utc > timing.trajectory.support_end_unix_sec() ||
-            (model.source_value_count() == 2 && (utc < limits(0) || utc > limits(1)))) return false;
+        const double query = pointing_time(utc);
+        if (!std::isfinite(query) || query < timing.trajectory.support_start_unix_sec() ||
+            query > timing.trajectory.support_end_unix_sec() ||
+            (model.source_value_count() == 2 && (query < limits(0) || query > limits(1)))) return false;
         s.association = BeamAssociation::pointed;
         return true;
     }
@@ -129,7 +148,7 @@ public:
             }
             if (slots.empty()) continue;
             Eigen::VectorXd times(slots.size());
-            for (std::size_t k = 0; k < slots.size(); ++k) times(k) = samples[slots[k]].unix_sec;
+            for (std::size_t k = 0; k < slots.size(); ++k) times(k) = pointing_time(samples[slots[k]].unix_sec);
             engine::Telescope telescope;
             telescope.tel_data = citlali::pipeline::evaluate_raw_telescope_trajectory_at(timing.trajectory, times);
             for (const auto *name : {"SourceAz", "SourceEl", "TelAzCor", "TelElCor"}) {
@@ -159,7 +178,7 @@ public:
     std::shared_ptr<const BeamScanSupport> inner(Eigen::Index first, Eigen::Index length) const {
         if (first < 0 || length <= 0 || first > rows_ || length > rows_ - first)
             throw std::out_of_range("Invalid BEAM native support crop");
-        auto result = std::shared_ptr<BeamScanSupport>(new BeamScanSupport(scope_, length));
+        auto result = std::shared_ptr<BeamScanSupport>(new BeamScanSupport(scope_, length, pointing_lookup_offset_sec_));
         result->detectors_ = detectors_;
         for (const auto &[nw, samples] : by_network_)
             result->by_network_.emplace(nw, Samples(samples.begin()+first, samples.begin()+first+length));

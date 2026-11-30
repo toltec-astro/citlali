@@ -3,13 +3,14 @@
 namespace {
 namespace beam_fruit_time_test {
 
-void check_transfer(int direction, bool coincident) {
+void check_transfer(int direction, bool coincident, double lookup_sec = 0.) {
     constexpr int rows = 4;
     constexpr int gap = 2;
     Beammap beam;
     beam.ptcs.resize(1);
     auto &ptc = beam.ptcs.front();
-    beam_processing_test::setup(beam, ptc, rows, 1, direction, gap, coincident);
+    beam_processing_test::setup(beam, ptc, rows, 1, direction, gap, coincident,
+                                {}, {}, lookup_sec ? 50. : beam_processing_test::rate_hz, lookup_sec);
     beam.logger = science_map_test_logger();
     beam.ptcproc.logger = beam.logger;
     auto &map_config = citlali::pipeline::mapmaking_config(beam);
@@ -52,7 +53,7 @@ void check_transfer(int direction, bool coincident) {
         const double phase = coincident ? 0.0 : (det == 0 ? -0.002 : 0.003);
         for (int row = 0; row < rows; ++row) {
             if (flags(row,det)) continue;
-            const double az = direction * 100.0 * (row / 122.0703125 + phase);
+            const double az = direction * 100.0 * (row / 122.0703125 + phase + lookup_sec);
             const double signal = 10.0 + 3 * det + az;
             if (signal >= 10.05) signal_expected(row,det) = signal;
             kernel_expected(row,det) = 7.0 + det - 0.5 * az;

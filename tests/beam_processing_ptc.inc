@@ -16,8 +16,10 @@ double center_arcsec(int edge, int direction) {
     return direction * (100.0 * edge / cadence + 15.05);
 }
 
-Flags configure(Beammap &beam, Ptc &chunk, int direction, bool coincident, int rows = samples) {
-    beam_processing_test::setup(beam, chunk, rows, per_network, direction, gap, coincident);
+Flags configure(Beammap &beam, Ptc &chunk, int direction, bool coincident, int rows = samples,
+                double lookup_sec = 0.) {
+    beam_processing_test::setup(beam, chunk, rows, per_network, direction, gap, coincident,
+                                {}, {}, lookup_sec ? 50. : cadence, lookup_sec);
     auto &p = beam.ptcproc;
     p.logger = p.cleaner.logger = science_map_test_logger();
     p.run_clean = true;
@@ -53,7 +55,7 @@ Flags configure(Beammap &beam, Ptc &chunk, int direction, bool coincident, int r
     for (int det = 0; det < n; ++det) {
         const double phase = coincident ? 0.0 : (det < per_network ? -0.002 : 0.003);
         for (int row = 0; row < rows; ++row) {
-            const double az = direction * 100.0 * (row / cadence + phase);
+            const double az = direction * 100.0 * (row / cadence + phase + lookup_sec);
             expected(row, det) = expected(row, det) ||
                 std::abs(az - feedback) < 15.0 || std::abs(az - registered) < 15.0;
             chunk.scans.data(row, det) = std::sin(0.12 * row) +

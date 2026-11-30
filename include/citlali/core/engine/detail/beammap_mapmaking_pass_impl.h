@@ -132,4 +132,5 @@ void Beammap::run_beammap_mapmaking_stage(bool locator_iter,
     }
 
     fit_beammap_maps(detector_grouping, measurement_iter, stage_profile);
+    if (detector_grouping && alignment.beam_observation_timing) record_native_apt_crossings();
 }

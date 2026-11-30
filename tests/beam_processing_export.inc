@@ -1,7 +1,7 @@
 namespace {
 namespace beam_export_time_test {
 
-void check_detector_tod(bool coincident) {
+void check_detector_tod(bool coincident, double lookup_sec = 0.) {
     constexpr int rows = 5, detectors = 4, gap = 3;
     Beammap beam;
     TCData<TCDataKind::PTC,Eigen::MatrixXd> full;
@@ -11,7 +11,7 @@ void check_detector_tod(bool coincident) {
     beam_processing_test::setup(beam, full, rows, 2, -1, gap, coincident,
         [=](engine::Telescope &tel) {
             tel.tel_data.at("SourceEl").setConstant(0.8 - elevation_offset_arcsec / arcsec_per_radian);
-        });
+        }, {}, lookup_sec ? 50. : beam_processing_test::rate_hz, lookup_sec);
     beam.observation_identity.obsnum = "137758";
     beam.typed_config.runtime.reduction_type = citlali::config::ReductionType::beammap;
     beam.runtime_config_provenance = citlali::config::make_runtime_config_provenance(
@@ -55,6 +55,9 @@ void check_detector_tod(bool coincident) {
     const auto path = (dir/"detector_tod.nc").string();
     beam.write_detector_specific_ptc_tod_file(path,5,pre,slots);
     netCDF::NcFile f(path,netCDF::NcFile::read);
+    double recorded_offset_sec = -1.;
+    f.getAtt("beam_pointing_lookup_offset_sec").getValues(&recorded_offset_sec);
+    EXPECT_DOUBLE_EQ(recorded_offset_sec, lookup_sec);
     int obsnum = 0;
     f.getVar("obsnum").getVar(&obsnum);
     EXPECT_EQ(obsnum,137758);
@@ -119,7 +122,7 @@ void check_detector_tod(bool coincident) {
             EXPECT_EQ(signal,10*det + absolute_row);
             EXPECT_NEAR(utc,beam_time_test::epoch + elapsed,5e-7);
             EXPECT_NEAR(delta,phase,5e-7);
-            EXPECT_NEAR(az * arcsec_per_radian, -100. * elapsed, 1e-4);
+            EXPECT_NEAR(az * arcsec_per_radian, -100. * (elapsed + lookup_sec), 1e-4);
             EXPECT_NEAR(el * arcsec_per_radian, elevation_offset_arcsec, 1e-5);
         }
     }

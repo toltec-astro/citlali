@@ -19,6 +19,7 @@ void Beammap::finalize_beammap_detector_grouping_outputs(
 
     // subtract reference detector position and derotate
     process_apt();
+    if (alignment.beam_observation_timing) write_native_apt_crossings();
     apply_final_network_position_flags();
     update_final_prior_match_diagnostics();
     write_beammap_final_prior_diagnostics_to_apt();

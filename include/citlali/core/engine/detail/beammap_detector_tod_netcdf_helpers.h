@@ -187,20 +187,22 @@ void put_native_timing(netCDF::NcFile &fo, const Calib &cal, const Ptcs &ptcs,
     auto association = add_field("beam_native_association", netCDF::ncByte, "code",
         "-1=padding, 0=missing, 1=ambiguous, 2=outside pointing support, 3=pointed");
     auto az = add_field("beam_native_az_offset_rad", netCDF::ncDouble, "rad",
-        "Detector-map tangent-plane Az at the native occurrence, including pointing correction");
+        "Detector-map tangent-plane Az evaluated at beam_native_unix_sec + beam_pointing_lookup_offset_sec");
     auto el = add_field("beam_native_el_offset_rad", netCDF::ncDouble, "rad",
-        "Detector-map tangent-plane El at the native occurrence, including pointing correction");
+        "Detector-map tangent-plane El evaluated at beam_native_unix_sec + beam_pointing_lookup_offset_sec");
     static_assert(static_cast<int>(BeamAssociation::missing) == 0 &&
                   static_cast<int>(BeamAssociation::ambiguous) == 1 &&
                   static_cast<int>(BeamAssociation::outside_pointing) == 2 &&
                   static_cast<int>(BeamAssociation::pointed) == 3);
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const auto &bound_scope = ptcs.front().beam_native_support->scope();
+    const double offset_sec = ptcs.front().beam_native_support->pointing_lookup_offset_sec();
+    fo.putAtt("beam_pointing_lookup_offset_sec", netCDF::ncDouble, offset_sec);
     for (std::size_t scan = 0; scan < ptcs.size(); ++scan) {
         const auto &ptc = ptcs[scan];
         const auto &support = ptc.beam_native_support;
         const auto rows = ptc.scans.data.rows();
-        if (!support || support->obsnum() != obsnum ||
+        if (!support || support->obsnum() != obsnum || support->pointing_lookup_offset_sec() != offset_sec ||
             support->scope().subobservation != bound_scope.subobservation || support->scope().scan != bound_scope.scan ||
             ptc.index.data != static_cast<Eigen::Index>(scan) ||
             rows <= 0 || static_cast<std::size_t>(rows) > width || ptc.flags.data.rows() != rows ||

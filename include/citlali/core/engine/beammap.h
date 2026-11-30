@@ -19,6 +19,7 @@
 
 #include <citlali/core/engine/engine.h>
 #include <citlali/core/engine/beammap_types.h>
+#include <citlali/core/engine/detail/beam_native_apt_crossing.h>
 #include <citlali/core/pipeline/timestream_output_context.h>
 #include <citlali/core/utils/ecsv_io.h>
 
@@ -731,6 +732,9 @@ public:
     void record_beammap_reference_metadata(
         double ref_det_x_t, double ref_det_y_t);
     void preserve_beammap_raw_detector_offsets();
+    std::vector<independent_beam::AptCrossing> native_apt_crossings;
+    void record_native_apt_crossings();
+    void write_native_apt_crossings() const;
     void populate_beammap_derotation_elevation();
     void apply_beammap_reference_offsets(
         double ref_det_x_t, double ref_det_y_t);

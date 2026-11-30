@@ -1,5 +1,7 @@
 #pragma once
 #include <citlali/core/timestream/beam_readout.h>
+#include <citlali/core/config/config_value.h>
+#include <citlali/core/pipeline/output_policy.h>
 
 #include <citlali/core/pipeline/jinc_processing_provenance.h>
 
@@ -19,7 +21,16 @@ void Beammap::timestream_pipeline(
     KidsProc &kidsproc, RawObs &rawobs,
     citlali::pipeline::StageProfileCollector &stage_profile,
     bool write_outputs) {
-    throw std::logic_error("Detector BEAM timing qualification build: full observations are disabled");
+    if (!alignment.beam_observation_timing ||
+        !citlali::config::is_naive_map_method(citlali::pipeline::mapmaking_config(*this).method) ||
+        !citlali::pipeline::mapmaking_enabled(*this) ||
+        citlali::pipeline::tod_output_enabled(*this) || rtcproc.run_polarization ||
+        (rtcproc.run_downsample && rtcproc.downsampler.factor != 1) ||
+        !citlali::config::is_empty_or_null_config_value(citlali::pipeline::beammap_config(*this).priors.filepath) ||
+        citlali::pipeline::beammap_config(*this).iteration.max_iterations != 5 ||
+        citlali::pipeline::timestream_config(*this).type != citlali::config::TodType::xs)
+        throw std::logic_error("Expected five-pass native naive packet BEAM with factor-one sampling and detector TOD only");
+
     (void)stage_profile;
     using input_t = TCData<TCDataKind::RTC, Eigen::MatrixXd>;
     const auto output_flags =
