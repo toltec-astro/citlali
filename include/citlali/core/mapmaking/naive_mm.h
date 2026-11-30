@@ -373,12 +373,22 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
                 static_cast<int>(std::llround(uid_it->second(det)));
         }
 
-        auto [lat, lon] = native_projection != nullptr
-            ? native_projection->detector_pointing(det)
-            : engine_utils::calc_det_pointing(
-                  in.tel_data.data, apt["x_t"](det), apt["y_t"](det),
-                  pixel_axes, in.pointing_offsets_arcsec.data,
-                  omb.map_grouping);
+        auto [lat, lon] = [&]() -> std::tuple<Eigen::VectorXd, Eigen::VectorXd> {
+            if (in.beam_native_support) {
+                if (native_projection != nullptr ||
+                    !citlali::config::is_altaz_map_pixel_axes(pixel_axes) ||
+                    !citlali::config::is_detector_map_grouping(omb.map_grouping)) {
+                    throw std::logic_error("Incompatible native pointing on detector BEAM map");
+                }
+                return in.beam_native_support->detector_pointing(apt, det, in.flags.data.col(det));
+            }
+            if (native_projection != nullptr) {
+                return native_projection->detector_pointing(det);
+            }
+            return engine_utils::calc_det_pointing(
+                in.tel_data.data, apt["x_t"](det), apt["y_t"](det),
+                pixel_axes, in.pointing_offsets_arcsec.data, omb.map_grouping);
+        }();
         if (lat.size() != n_pts || lon.size() != n_pts) {
             throw std::runtime_error(
                 "ordinary naive projection cardinality differs from samples");

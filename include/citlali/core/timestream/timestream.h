@@ -221,6 +221,7 @@ struct TimeStream : internal::TCDataBase<Derived>,
 
     // optional measured sidecar timestreams, such as quadrature r.
     AuxiliaryMeasuredStreams auxiliary_measured_streams;
+    std::shared_ptr<const independent_beam::BeamScanSupport> beam_native_support;
     // Present only for the explicitly activated compact-v2 native consumer.
     // This is scan-owned sidecar state, not a second numerical authority.
     std::shared_ptr<citlali::pipeline::NativeScanRuntimeState>

@@ -1,5 +1,11 @@
 #pragma once
 
+#include <type_traits>
+#include <optional>
+#include <citlali/core/pipeline/telescope_pointing_operations.h>
+#include <citlali/core/timestream/beam_native_support.h>
+class Beammap;
+
 // Implementation detail included by todproc.h.
 
 #include <citlali/core/pipeline/timestream_alignment_helpers.h>
@@ -229,6 +235,7 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
                 engine().telescope.tel_data);
     }
 
+    std::optional<citlali::pipeline::NativeObservationScope> beam_scope;
     const auto kids_data = rawobs.kidsdata();
     std::vector<Eigen::VectorXd> nw_times(kids_data.size());
     std::vector<Eigen::Index> nw_ids(kids_data.size(), -1);
@@ -250,6 +257,16 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
             int roach_index;
             fo.getVar("Header.Toltec.RoachIndex").getVar(&roach_index);
             nw_ids[i] = roach_index;
+            if constexpr (std::is_same_v<EngineType, ::Beammap>) {
+                int obs, sub, scan;
+                fo.getVar("Header.Toltec.ObsNum").getVar(&obs);
+                fo.getVar("Header.Toltec.SubObsNum").getVar(&sub);
+                fo.getVar("Header.Toltec.ScanNum").getVar(&scan);
+                citlali::pipeline::NativeObservationScope scope{obs, sub, scan};
+                if (beam_scope && *beam_scope != scope)
+                    throw std::invalid_argument("BEAM raw files belong to different acquisitions");
+                beam_scope = scope;
+            }
 
             // get roach sample rate and ensure it is consistent across networks
             fo.getVar("Header.Toltec.SampleFreq").getVar(&f_smp_roach);
@@ -375,6 +392,25 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
                     observation.scan},
                 std::move(cropped_networks), t_common,
                 std::move(associations));
+    }
+
+    if constexpr (std::is_same_v<EngineType, ::Beammap>) {
+        if (!beam_scope) throw std::invalid_argument("Missing BEAM acquisition scope");
+        // Snapshot the measured trajectory after angular unwrap, before the legacy alignment
+        // overwrites it. Limit the qualified AltAz path to fields used by calc_tan_altaz.
+        citlali::pipeline::NativeTelescopeData trajectory;
+        for (const auto *key : {"TelTime","TelAzAct","TelElAct","TelAzCor",
+                               "TelElCor","SourceAz","SourceEl"}) {
+            trajectory.emplace(key, engine().telescope.tel_data.at(key));
+        }
+        auto bounds = citlali::pipeline::resolve_native_pointing_offset_support_unix_sec(
+            engine().pointing_offsets, t_common);
+        engine().alignment.beam_observation_timing = std::make_shared<const
+            independent_beam::BeamObservationTiming>(independent_beam::BeamObservationTiming{
+                static_cast<int>(beam_scope->observation),
+                citlali::pipeline::RawTelescopeTrajectory{std::move(trajectory)},
+                citlali::pipeline::NativePointingOffsetModel{engine().pointing_offsets.arcsec, std::move(bounds)},
+                nw_ids, static_cast<int>(beam_scope->subobservation), static_cast<int>(beam_scope->scan)});
     }
 
     // build a network-keyed mask table for downstream flagging

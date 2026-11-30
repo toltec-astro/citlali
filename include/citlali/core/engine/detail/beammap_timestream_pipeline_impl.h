@@ -19,6 +19,7 @@ void Beammap::timestream_pipeline(
     KidsProc &kidsproc, RawObs &rawobs,
     citlali::pipeline::StageProfileCollector &stage_profile,
     bool write_outputs) {
+    throw std::logic_error("Detector BEAM timing qualification build: full observations are disabled");
     (void)stage_profile;
     using input_t = TCData<TCDataKind::RTC, Eigen::MatrixXd>;
     const auto output_flags =
@@ -105,7 +106,10 @@ auto Beammap::run_timestream(
                 rtcproc.filter_edge_guard.context_samples, logger);
         }
 
-        independent_beam::consume(rtcdata,alignment,calib,*packet,telescope.fsmp);
+        if (!alignment.beam_observation_timing)
+            throw std::logic_error("Missing BEAM observation-native timing");
+        independent_beam::consume(rtcdata,alignment,calib,*packet,telescope.fsmp,
+                                  *alignment.beam_observation_timing);
         // create PTCData
         TCData<TCDataKind::PTC,Eigen::MatrixXd> ptcdata;
         TCData<TCDataKind::RTC,Eigen::MatrixXd> rtc_outer_output;

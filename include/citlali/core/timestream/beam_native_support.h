@@ -1,0 +1,178 @@
+#pragma once
+
+#include <tula/logging.h>
+#include <citlali/core/engine/telescope.h>
+#include <citlali/core/pipeline/timestream_native_pointing.h>
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace independent_beam {
+
+struct BeamObservationTiming {
+    int observation;
+    citlali::pipeline::RawTelescopeTrajectory trajectory;
+    citlali::pipeline::NativePointingOffsetModel offsets;
+    std::vector<Eigen::Index> network_ids;  // measured RoachIndex in file order
+    int subobservation = 0;
+    int acquisition_scan = 0;
+};
+
+enum class BeamAssociation { missing, ambiguous, outside_pointing, pointed };
+struct BeamSample {
+    static constexpr double unavailable = std::numeric_limits<double>::quiet_NaN();
+    Eigen::Index native_row = -1;
+    double unix_sec = unavailable;
+    double residual_sec = unavailable;  // native time minus storage slot time
+    double az_rad = unavailable;
+    double el_rad = unavailable;
+    BeamAssociation association = BeamAssociation::missing;
+};
+
+class BeamScanSupport {
+    using Samples = std::vector<BeamSample>;
+    struct Detector { int uid, nw, channel; };
+
+    citlali::pipeline::NativeObservationScope scope_;
+    std::map<int, Samples> by_network_;
+    std::vector<Detector> detectors_;
+    Eigen::Index rows_;
+
+    BeamScanSupport(citlali::pipeline::NativeObservationScope scope, Eigen::Index rows)
+        : scope_(scope), rows_(rows) {}
+
+public:
+    template<class Inputs, class Calib>
+    BeamScanSupport(const BeamObservationTiming &timing, const Inputs &inputs,
+                    const Calib &cal, Eigen::Index rows)
+        : BeamScanSupport(citlali::pipeline::NativeObservationScope{
+              timing.observation, timing.subobservation, timing.acquisition_scan}, rows) {
+        if (rows <= 0 || inputs.networks.empty() ||
+            inputs.networks.size() != timing.network_ids.size() || cal.n_dets <= 0) {
+            throw std::invalid_argument("Invalid BEAM native timing domain");
+        }
+        for (const auto *key : {"uid","nw","kids_tone"}) {
+            if (cal.apt.at(key).size() != cal.n_dets)
+                throw std::invalid_argument("Incomplete BEAM acquisition identity columns");
+        }
+        for (const auto &[nw, net] : inputs.networks) {
+            // The pinned packet reader indexes alignment.network_times by physical NW.
+            if (nw < 0 || static_cast<std::size_t>(nw) >= timing.network_ids.size() ||
+                timing.network_ids[nw] != nw) {
+                throw std::invalid_argument("BEAM packet network differs from raw input order");
+            }
+            const auto [begin,end] = cal.nw_limits.at(nw);
+            if (begin != static_cast<Eigen::Index>(detectors_.size()) ||
+                end > cal.n_dets || end - begin != static_cast<Eigen::Index>(net.rows.size())) {
+                throw std::invalid_argument("Noncontiguous BEAM detector identity");
+            }
+            by_network_.emplace(nw, Samples(rows));
+            for (const auto &r : net.rows) {
+                const auto col = static_cast<Eigen::Index>(detectors_.size());
+                if (r.nw != nw || cal.apt.at("uid")(col) != r.uid ||
+                    cal.apt.at("nw")(col) != nw || cal.apt.at("kids_tone")(col) != r.channel) {
+                    throw std::invalid_argument("BEAM network/UID/channel mismatch");
+                }
+                detectors_.push_back({r.uid,nw,r.channel});
+            }
+        }
+        if (static_cast<Eigen::Index>(detectors_.size()) != cal.n_dets)
+            throw std::invalid_argument("Incomplete BEAM detector coverage");
+    }
+
+    auto obsnum() const { return scope_.observation; }
+    const auto &scope() const { return scope_; }
+    const BeamSample &sample(int nw, Eigen::Index i) const { return by_network_.at(nw).at(i); }
+
+    void mark_ambiguous(int nw, Eigen::Index i) {
+        by_network_.at(nw).at(i).association = BeamAssociation::ambiguous;
+    }
+
+    bool assign(const BeamObservationTiming &timing, int nw, Eigen::Index i,
+                Eigen::Index native_row, double utc, double tick) {
+        auto &s = by_network_.at(nw).at(i);
+        s.native_row = native_row;
+        s.unix_sec = utc;
+        s.residual_sec = utc - tick;
+        s.association = BeamAssociation::outside_pointing;
+        const auto &model = timing.offsets;
+        const auto &limits = model.support_times_unix_sec();
+        if (utc < timing.trajectory.support_start_unix_sec() ||
+            utc > timing.trajectory.support_end_unix_sec() ||
+            (model.source_value_count() == 2 && (utc < limits(0) || utc > limits(1)))) return false;
+        s.association = BeamAssociation::pointed;
+        return true;
+    }
+
+    void evaluate(const BeamObservationTiming &timing) {
+        for (auto &[nw, samples] : by_network_) {
+            std::vector<Eigen::Index> slots;
+            Eigen::Index previous_native_row = -1;
+            for (Eigen::Index i = 0; i < rows_; ++i) {
+                if (samples[i].native_row >= 0) {
+                    if (samples[i].native_row <= previous_native_row)
+                        throw std::logic_error("Reused or reversed native BEAM occurrence within a scan");
+                    previous_native_row = samples[i].native_row;
+                }
+                if (samples[i].association == BeamAssociation::pointed) slots.push_back(i);
+            }
+            if (slots.empty()) continue;
+            Eigen::VectorXd times(slots.size());
+            for (std::size_t k = 0; k < slots.size(); ++k) times(k) = samples[slots[k]].unix_sec;
+            engine::Telescope telescope;
+            telescope.tel_data = citlali::pipeline::evaluate_raw_telescope_trajectory_at(timing.trajectory, times);
+            for (const auto *name : {"SourceAz", "SourceEl", "TelAzCor", "TelElCor"}) {
+                if (!telescope.tel_data.contains(name)) throw std::invalid_argument("Incomplete BEAM raw AltAz trajectory");
+            }
+            telescope.calc_tan_altaz();
+            const auto offsets = timing.offsets.evaluate_at(times);
+            const auto &az = telescope.tel_data.at("az_phys");
+            const auto &el = telescope.tel_data.at("alt_phys");
+            for (std::size_t k = 0; k < slots.size(); ++k) {
+                auto &s = samples[slots[k]];
+                s.az_rad = az(k) + offsets.at("az")(k) * ASEC_TO_RAD;
+                s.el_rad = el(k) + offsets.at("alt")(k) * ASEC_TO_RAD;
+                if (!std::isfinite(s.az_rad) || !std::isfinite(s.el_rad))
+                    throw std::logic_error("Nonfinite BEAM native sky position");
+            }
+        }
+    }
+
+    std::shared_ptr<const BeamScanSupport> inner(Eigen::Index first, Eigen::Index length) const {
+        if (first < 0 || length <= 0 || first > rows_ || length > rows_ - first)
+            throw std::out_of_range("Invalid BEAM native support crop");
+        auto result = std::shared_ptr<BeamScanSupport>(new BeamScanSupport(scope_, length));
+        result->detectors_ = detectors_;
+        for (const auto &[nw, samples] : by_network_)
+            result->by_network_.emplace(nw, Samples(samples.begin()+first, samples.begin()+first+length));
+        return result;
+    }
+
+    template<class Apt, class Flags>
+    std::tuple<Eigen::VectorXd,Eigen::VectorXd> detector_pointing(
+        const Apt &apt, Eigen::Index det, const Flags &flags) const {
+        const auto &d = detectors_.at(det);
+        if (apt.at("uid")(det) != d.uid || apt.at("nw")(det) != d.nw ||
+            apt.at("kids_tone")(det) != d.channel || flags.size() != rows_) {
+            throw std::logic_error("BEAM map columns differ from native timing support");
+        }
+        Eigen::VectorXd lat(rows_), lon(rows_);
+        const auto &samples = by_network_.at(d.nw);
+        for (Eigen::Index i = 0; i < rows_; ++i) {
+            const auto &s = samples[i];
+            if (s.association != BeamAssociation::pointed && !flags(i))
+                throw std::logic_error("Live BEAM sample lacks native pointing");
+            lat(i) = s.el_rad;
+            lon(i) = s.az_rad;
+        }
+        return {std::move(lat),std::move(lon)};
+    }
+};
+} // namespace independent_beam

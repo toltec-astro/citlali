@@ -26,6 +26,13 @@ void populate_beammap_maps_production(
             auto &ptc = ptcs[scan_index];
             auto &scan_apt = calib_scans[scan_index].apt;
             if (citlali::config::is_naive_map_method(method)) {
+                if constexpr (requires { ptc.beam_native_support; }) {
+                    if (!ptc.beam_native_support || naive_mm.run_polarization ||
+                        !citlali::config::is_altaz_map_pixel_axes(telescope.pixel_axes) ||
+                        !citlali::config::is_detector_map_grouping(omb.map_grouping)) {
+                        throw std::logic_error("Detector BEAM requires native-time AltAz pointing");
+                    }
+                }
                 naive_mm.populate_maps_naive_parallel(
                     ptc, omb, cmb, ptc.map_indices.data,
                     telescope.pixel_axes, scan_apt, telescope.d_fsmp, true,

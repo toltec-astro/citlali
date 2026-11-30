@@ -1,4 +1,5 @@
 #pragma once
+#include <citlali/core/timestream/beam_native_support.h>
 
 #include <Eigen/Core>
 #include <algorithm>
@@ -161,8 +162,9 @@ std::vector<T> read_rows(const std::filesystem::path &file, std::size_t first, s
     return data;
 }
 
-template<class Rtc, class Align, class Calib>
-void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs) {
+template<class Rtc, class Align, class Calib, class Selected, class Ambiguous>
+void consume_selected_rows(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs,
+                           Selected selected, Ambiguous ambiguous) {
     require(fs>0 && std::isfinite(fs),"invalid sampling rate");
     auto &x=r.scans.data;
     auto &flags=r.flags.data;
@@ -194,7 +196,12 @@ void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs
         for (Eigen::Index i=0; i<x.rows(); ++i) {
             auto t=a.common_time(start+i);
             auto k=std::lower_bound(lower,upper,t-half);
-            if (k==upper || std::abs(*k-t)>=half || (k+1<upper && *(k+1)<t+half)) continue;
+            if (k==upper || std::abs(*k-t)>=half) continue;
+            if (k+1<upper && *(k+1)<t+half) {
+                ambiguous(nw,i);
+                continue;
+            }
+            if (!selected(nw,i,k-first,*k,t)) continue;
             auto row=static_cast<std::size_t>(k-lower)*net.width;
             for (const auto &[column,col] : active) {
                 auto j=row+column;
@@ -206,6 +213,25 @@ void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs
             }
         }
     }
+}
+
+// Only the archived input-ledger fixture has a packet-only Chunk type.
+template<class Rtc, class Align, class Calib>
+requires (!requires(Rtc r) { r.beam_native_support; })
+void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs) {
+    consume_selected_rows(r,a,cal,data,fs,[](auto...){return true;},[](auto...){});
+}
+
+template<class Rtc, class Align, class Calib>
+void consume(Rtc &r,const Align &a,const Calib &cal,const Inputs &data,double fs,
+             const BeamObservationTiming &timing) {
+    auto support = std::make_shared<BeamScanSupport>(timing,data,cal,r.scans.data.rows());
+    consume_selected_rows(r,a,cal,data,fs,[&](int nw, Eigen::Index i, Eigen::Index row,
+                                              double native_time, double grid_time) {
+        return support->assign(timing,nw,i,row,native_time,grid_time);
+    },[&](int nw,Eigen::Index i) { support->mark_ambiguous(nw,i); });
+    support->evaluate(timing);
+    r.beam_native_support = std::move(support);
 }
 
 template<class Apt, class Func>

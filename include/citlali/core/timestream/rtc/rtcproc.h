@@ -1283,6 +1283,9 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
         *tod_outer_output = in;
     }
 
+    if (in.beam_native_support && run_downsample && downsampler.factor != 1)
+        throw std::logic_error("BEAM native pointing requires factor-one RTC sampling");
+
     if (run_downsample) {
         logger->debug("downsampling data");
         // get the block of out scans that corresponds to the inner scan indices
@@ -1371,6 +1374,13 @@ auto RTCProc::run(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, TCData<TCDataKin
         }
     }
 
+    if (in.beam_native_support) {
+        if (out.scans.data.rows() != sl)
+            throw std::logic_error("RTC output and native support have different lengths");
+        out.beam_native_support = in.beam_native_support->inner(si,sl);
+    } else {
+        out.beam_native_support.reset();
+    }
     // copy scan indices
     out.scan_indices.data = in.scan_indices.data;
     // copy scan index
