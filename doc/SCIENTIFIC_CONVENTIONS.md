@@ -48,6 +48,9 @@ shared-grid products as historical comparison controls. A sky-measured
 timing residual is diagnostic evidence. Applying a clock correction requires
 a separate calibration decision.
 
+For nominal 122 Hz BEAM data, see the [provisional telescope lookup offset
+and paired on-sky cadence test](BEAM_TIMING_ON_SKY_2026-11-30.md).
+
 
 ## Canonical compact APT v2 governing rule
 

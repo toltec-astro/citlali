@@ -1,3 +1,14 @@
+## BEAM 122 Hz commissioning timing and planned cadence test — 2026-11-30
+
+Grant retained a +16.384 ms telescope lookup on each network's native time for
+122 Hz beammaps. The commissioning executable completed five-pass naïve 1.1 mm
+reductions on Neptune 137573 and 137758. A matched zero-offset replay of 137573
+confirmed improved scan-direction agreement and narrower Az beams on NW0–5.
+Routine workflow integration, NW6 and the 1.4 and 2.0 mm arrays remain pending.
+The [decision and paired
+122/244 Hz observing test](BEAM_TIMING_ON_SKY_2026-11-30.md) give the sign,
+scope, reduction evidence and measurements to collect when TolTEC returns.
+
 ## Native network time applies to all modes — 2026-11-29
 
 Grant extended the existing network-time requirement to all new refactor work,

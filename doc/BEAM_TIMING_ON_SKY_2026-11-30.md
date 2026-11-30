@@ -1,0 +1,26 @@
+# BEAM timing at 122 Hz and the paired 122/244 Hz observing test
+
+## Decision · 30 November 2026
+
+Grant selected **+16.384 ms** as the provisional telescope-pointing lookup offset for BEAM observations acquired at nominal 122 Hz (122.0703125 Hz). Apply it once, with the same sign for both scan directions and all readout networks.
+
+    telescope lookup time = reconstructed native network time + 0.016384 s
+
+Keep the detector occurrence, timestamp, validity and gap history as acquired. Use the lookup consistently in cleaning, source masking, weighting, FRUIT, map accumulation and APT crossing geometry. Record the measured detector cadence and applied lookup offset with each run. Other detector cadences and observing modes require their own disposition. The paired on-sky test below is the occasion to revisit this setting.
+
+The two high-elevation, five-pass naïve Neptune beammaps used continuous V3 readout. At +16.384 ms the median residual time inferred from the right-minus-left Az split was −5.47 ms for 137573 and −1.10 ms for 137758 on the respective same-scan subsets. Network 0 had the most positive residual and network 5 the most negative in both. For 137573, the fully matched zero-offset replay showed that adding the offset reduced the median absolute split from 2.23″ to 0.64″. The Az beams narrowed by a median 10.2% among the 1,785 detectors with both matched crossings and two accepted beam fits. The 137758 zero reference used a historical native-pointing diagnostic with scan membership selected on a common grid. These measurements support a shared provisional setting at this cadence. The electronics delay and the origin of the residual remain open.
+
+## When TolTEC returns to the sky
+
+1. **Acquire the pair.** Observe the same bright, compact calibrator back-to-back at nominal 122 and 244 Hz. Keep corrected sky elevation at or above 40° throughout the usable scans. Use the same Az raster, scan speed, row spacing, field size and both scan directions. Keep the telescope stream at 50 Hz. Preserve the readout tune and probe assignments where possible. Record actual rates, tone/tune identities, readout filter and decimation settings, telescope timestamps and pointing corrections. If observing time allows, take a second 122 Hz map immediately afterward to measure drift during the pair.
+2. **Preserve the comparison.** Save the raw I/Q, detector packet counters and clock stamps, telescope stream and scan boundaries. Use independently identified detectors with coverage in both directions. Bind detector identities across the pair before inspecting the new centroids. Keep sky geometry, beam fitting, cleaning, the source mask and noise-weighting policy fixed in physical units. Before interpreting 244 Hz, verify its native sample-to-sky path with moving pointing, distinct network phases and a gap, including any changed decimation.
+3. **Measure the delay.** Reduce each rate with zero added offset to establish the observed delay. For each detector use the Az centroid on each direction's actual telescope path and its signed scan speed. With Az in arcseconds and speed in arcseconds per second, the residual in seconds is `(Az_right − Az_left) / (v_right − v_left)`. Right is increasing Az. Compare the inferred correction (the negative of that residual) both in milliseconds and in native detector samples. Report by network and band, then pooled, on matched detectors. Retain the per-direction scan lists, coverage and count of unscored crossings. Estimate uncertainty from repeat scan legs or repeated maps. Compare Az FWHM on the same detectors, with El FWHM as a control.
+4. **Distinguish the hypotheses.** At these rates two detector samples span 16.384 ms and 8.192 ms. A delay of two samples predicts the required lookup correction drops by **8.192 ms** on doubling cadence. A fixed latency predicts **zero change** in milliseconds. Comparing the *change* allows an additional stable delay common to the pair. At 244 Hz compare the 8.192 ms and 16.384 ms lookup settings on the same saved readout as a cross-check. If the uncertainty, drift or rate-dependent filter changes prevent a distinction, retain both explanations and record the limitation before changing the commissioning setting.
+
+## Evidence for the decision
+
+The two shifted reductions used Unity run `neptune-native-offset-pair/run-zj6NVXhk` under `/work/toltec/wilson/citlali`, source `e9f4a5685bcca9076adee4ce78a8ed0974a50dc6`. Its `qualification.json` records 31 passing tests for this commissioning executable. The matched 137573 zero-offset replay is `neptune-137573-zero-replay/run-b77fb27374b2cfd6`. Both sets of receipts identify the actual detector products. These comparisons cover networks 0–5 at 1.1 mm. Network 6 at 1.1 mm and the 1.4 and 2.0 mm bands remain to qualify. The ordinary workflow still needs to incorporate the commissioning route.
+
+The paired observation extends the 137758 timing audit of the native clock and telescope lookup (`neptune-137758-five/scan-direction-timing/timing-source-audit.txt` in the BEAM commissioning packet collection).
+
+See the [native network time convention](SCIENTIFIC_CONVENTIONS.md#native-network-time) and [ADR 0018](adr/0018-network-specific-timing-and-common-analysis-grid.md).
