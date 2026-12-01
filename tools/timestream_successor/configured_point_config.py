@@ -28,6 +28,7 @@ BRACKET_MIGRATION = "replace-legacy-science-controls-bracket-m0-v1"
 BRACKET_OBSERVATIONS = (152390, 152392)
 SCIENCE_FRAME = "J2000-radec-gnomonic-tangent"
 WEIGHTED_CLEANING = "noise-weighted-observed-als-v1"
+WINDOW_SUPPORT = "per-band-33-percent-v1"
 RTC_PROFILE = "existing-array-lowpass-v1"
 DISTURBANCE_POLICY = "repeated-level-shifts-unassessable-remainder-v1"
 REPO = data_root().parent
@@ -385,9 +386,13 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
     rank_values = _mapping(cleaning["ranks"], "successor.cleaning.ranks", ARRAYS, ARRAYS)
     ranks = {a: _integer(rank_values[a], f"successor.cleaning.ranks.{a}") for a in ARRAYS}
     rtc = _mapping(
-        successor["rtc"], "successor.rtc", ("profile", "disturbance_exclusion"), ("profile",)
+        successor["rtc"], "successor.rtc", ("profile", "disturbance_exclusion", "window_support"), ("profile",)
     )
     _enum(rtc["profile"], RTC_PROFILE, "successor.rtc.profile")
+    if "window_support" in rtc:
+        _enum(rtc["window_support"], WINDOW_SUPPORT, "successor.rtc.window_support")
+        if not weighted:
+            raise ValueError("window_support requires weighted POINT or SCIENCE")
     disturbance = rtc.get("disturbance_exclusion", "disabled")
     if disturbance not in ("disabled", DISTURBANCE_POLICY):
         raise ValueError("unsupported successor.rtc.disturbance_exclusion")
@@ -631,6 +636,8 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
         feedback=dict(enabled=feedback_enabled),
         products=dict(fits=True, fit_diagnostics=fit_diagnostics, retain_intermediates=retain),
     )
+    if "window_support" in rtc:
+        effective_successor["rtc"]["window_support"] = WINDOW_SUPPORT
     if bracket:
         effective_successor["map"]["target_grid"] = dict(grid)
     effective["successor"] = effective_successor

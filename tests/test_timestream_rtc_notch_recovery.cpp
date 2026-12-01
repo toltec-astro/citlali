@@ -18,6 +18,7 @@
 #include <citlali/core/pipeline/timestream_processing_scan_native.h>
 #include <citlali/core/pipeline/timestream_rtc_common_mode.h>
 #include <citlali/core/pipeline/timestream_rtc_disturbance_exclusion.h>
+#include "../src/citlali/cli/rtc_window_support.h"
 
 namespace {
 using namespace citlali::pipeline;
@@ -31,8 +32,9 @@ struct Trial : Fixture {
   explicit Trial(const Input &in, double speed = 10,
                  RtcSpikeProtection protection = RtcSpikeProtection::unavailable,
                  std::vector<RtcExistingScanNativeSupport> science = {},
-                 std::optional<RtcExistingProcessingDomain> processing = std::nullopt)
-      : Fixture(in, protection) {
+                 std::optional<RtcExistingProcessingDomain> processing = std::nullopt,
+                 const std::vector<bool> &excluded = {})
+      : Fixture(in, protection, excluded) {
     auto support = RtcJumpSupportEvidence::learn(transition, 9);
     auto refit = RtcJumpRefitEvidence::learn(
         RtcJumpRefitRequest::consider(support, val, 10), 11);
@@ -1507,6 +1509,133 @@ TEST(rtc_event_treatment, decided_ready_donor_cannot_be_omitted_from_continuity_
   Trial t(in,10,RtcSpikeProtection::outside_source);auto decision=resolve_events(t,true);
   EXPECT_THROW(RtcNotchRecoveryPlan::consider(t.plan()->assessment_handle(),t.transient,t.val,t.domain,3000,{},decision,true),std::invalid_argument);
 }
+TEST(rtc_window_support, fragmented_coordinate_excludes_one_pair_and_keeps_its_native_identity) {
+  Input in(2400);
+  const auto invalid=NativeReadoutCoordinateState::measured(true,false,true,true);
+  for(std::size_t row=0;row<in.times.size();++row) {
+    if(row%400==399) in.rs[3*row]=invalid;
+    in.xs[3*row+2]=in.rs[3*row+2]=invalid;
+  }
+  Trial trial(in);
+  auto plan=RtcPipelinePlan::consider(complete_plans(trial),trial.joint->joint_handle(),31);
+  auto result=complete_apply(trial,plan);
+  auto outcome=RtcTreatmentOutcomeEvidence::learn(trial.lines->spectral_handle(),conditioned_learn(trial,result,true),41);
+  // Final native terminal preserves scheduled rows and both coordinates' causes.
+  auto final_plans=complete_plans(trial);
+  final_plans[0]=trial.plan(false,true,{},0);
+  auto final=complete_apply(trial,RtcPipelinePlan::consider(final_plans,trial.joint->joint_handle(),32));
+  auto reassessed=decision_evidence(trial,final);
+  auto selection=retain_selection(reassessed);
+  selection.outcome_requirement=RtcOutcomeRequirement::available_detector_outputs;
+  EXPECT_EQ(RtcPipelineDecision::consider(reassessed,trial.val,selection,44)->disposition(),RtcPipelineDisposition::unavailable);
+  selection.outcome_requirement=RtcOutcomeRequirement::frozen_window_support;
+  EXPECT_EQ(RtcPipelineDecision::consider(reassessed,trial.val,selection,44)->disposition(),RtcPipelineDisposition::unavailable);
+  selection.support_exclusions.emplace(std::pair{0,0u},RtcScreenedWindowExclusion::consider(*outcome,0,0,false));
+  selection.support_exclusions.emplace(std::pair{0,2u},RtcScreenedWindowExclusion::consider(*outcome,0,2,true));
+  auto accepted=RtcPipelineDecision::consider(reassessed,trial.val,selection,44);
+  ASSERT_EQ(accepted->disposition(),RtcPipelineDisposition::retain);
+  RtcPipelineTerminalSlot slot;
+  auto terminal=finalize_rtc_only({45},RtcOutputGrid::prepare(final,output_align(trial)),slot,accepted);
+  ASSERT_TRUE(terminal.complete());
+  ASSERT_EQ(terminal.product->grid_handle()->detectors().size(),3u);
+  for(auto c:{NativeReadoutCoordinate::x,NativeReadoutCoordinate::r})
+    EXPECT_FALSE(final->detector_results()[0]->coordinate_stage_available(c,1000,true));
+  for(std::uint32_t d=0;d<3;++d) {
+    const auto &identity=trial.parent->network(0).detector(d).detector_occurrence_id;
+    const auto row=citlali::cli::detail::rtc_window_support_row(*outcome,0,d,100+d,identity,d!=2,
+        trial.parent->network(0).occurrence_axis().contiguous_runs());
+    EXPECT_EQ(row["channel"].as<int>(),100+d);
+    EXPECT_EQ(row["detector_occurrence"].as<std::string>(),identity);
+    constexpr std::array states{"support_excluded","retained","prior_ineligible"};
+    EXPECT_EQ(row["state"].as<std::string>(),states[d]);
+    if(d==0) {
+      EXPECT_EQ(row["support"]["r"]["original"]["longest_contiguous_samples"].as<int>(),399);
+      EXPECT_EQ(row["support"]["r"]["original"]["eligible_samples"].as<int>(),2394);
+      EXPECT_TRUE(trial.parent->network(0).state(NativeReadoutCoordinate::x,499,d).valid());
+      EXPECT_FALSE(trial.parent->network(0).state(NativeReadoutCoordinate::r,499,d).valid());
+    }
+  }
+}
+TEST(rtc_window_support, dependent_losses_keep_the_first_positive_proof_and_stop_when_stable) {
+  citlali::cli::detail::RtcWindowSupportPass pass;
+  pass.excluded.assign(3,false);
+  for(std::size_t trial=0;trial<3;++trial) {
+    YAML::Node added(YAML::NodeType::Sequence);
+    for(std::size_t d=0;d<3;++d) {
+      YAML::Node row;row["channel"]=static_cast<int>(20+d);
+      row["state"]=d<=trial && d<2 ? "support_excluded" : "retained";
+      row["proof_round"]=trial+1;
+      pass.record(d,row,added);
+    }
+    pass.finish_screen(added);
+    EXPECT_EQ(pass.stable,trial==2);
+  }
+  EXPECT_EQ(pass.receipt["roster"].size(),3);
+  EXPECT_EQ(pass.receipt["roster"][0]["proof_round"].as<int>(),1);
+  EXPECT_EQ(pass.receipt["roster"][1]["proof_round"].as<int>(),2);
+  EXPECT_EQ(pass.receipt["screening_rounds"][2]["newly_excluded_channels"].size(),0);
+}
+TEST(rtc_window_support, a_forced_healthy_exclusion_cannot_mint_evidence_or_complete_the_terminal) {
+  Input in(1600);Trial trial(in);
+  const auto produce=[&](bool reject) {
+    auto plans=complete_plans(trial);
+    plans[1]=trial.plan(false,reject,{},1);
+    return complete_apply(trial,RtcPipelinePlan::consider(plans,trial.joint->joint_handle(),31));
+  };
+  const auto original=produce(false);
+  const auto healthy=decision_evidence(trial,original);
+  EXPECT_THROW(RtcScreenedWindowExclusion::consider(*healthy->outcome_handle(),0,1,false),std::invalid_argument);
+  EXPECT_THROW(RtcScreenedWindowExclusion::consider(*healthy->outcome_handle(),0,1,true),std::invalid_argument);
+  const auto forced=produce(true);
+  const auto reassessed=decision_evidence(trial,forced);
+  EXPECT_THROW(RtcScreenedWindowExclusion::consider(*reassessed->outcome_handle(),0,1,false),std::invalid_argument);
+  auto selection=retain_selection(reassessed);
+  selection.outcome_requirement=RtcOutcomeRequirement::frozen_window_support;
+  const auto decision=RtcPipelineDecision::consider(reassessed,trial.val,selection,44);
+  ASSERT_EQ(decision->disposition(),RtcPipelineDisposition::unavailable);
+  RtcPipelineTerminalSlot slot;
+  EXPECT_FALSE(finalize_rtc_only({45},RtcOutputGrid::prepare(forced,output_align(trial)),slot,decision).complete());
+}
+TEST(rtc_window_support, one_real_window_is_insufficient_and_integrity_errors_stop) {
+  RtcSpectralNetwork grid;grid.cadence_available=true;grid.interval_seconds=.25;
+  grid.fft_samples=16;grid.hop_samples=8;grid.minimum_chunk_samples=16;grid.window_norm=1;
+  for(std::size_t i=0;i<=8;++i)grid.frequency_hz.push_back(i/4.);
+  RtcNativeSpectrum spectrum;spectrum.runs.push_back({{0,20},RtcSpectralRunCause::contributing,16,4});
+  spectrum.centering_support.push_back({0,16});spectrum.windows.resize(1);
+  EXPECT_TRUE(rtc_spectrum_support(grid,spectrum,false,20).insufficient);
+  auto invalid=spectrum;invalid.runs[0].cause=RtcSpectralRunCause::arithmetic_nonfinite;
+  EXPECT_THROW(rtc_spectrum_support(grid,invalid,false,20),std::runtime_error);
+  invalid=spectrum;invalid.runs[0].unexpected_nonfinite_samples=1;
+  EXPECT_THROW(rtc_spectrum_support(grid,invalid,false,20),std::runtime_error);
+  invalid=spectrum;invalid.runs[0].declared_invalid_samples=3;
+  EXPECT_THROW(rtc_spectrum_support(grid,invalid,false,20),std::runtime_error);
+  grid.frequency_hz.clear();
+  EXPECT_THROW(rtc_spectrum_support(grid,spectrum,false,20),std::runtime_error);
+}
+TEST(rtc_window_support, frozen_membership_removes_seeds_peers_and_donors_with_original_flags_preserved) {
+  Input in;in.spike();Fixture trial(in);
+  auto selected=trial.spikes->without_event_seeds(0,{true,false,false});
+  EXPECT_EQ(selected->input_handle(),trial.spikes->input_handle());
+  ASSERT_LT(selected->candidates().size(),trial.spikes->candidates().size());
+  std::vector<RtcEventPeerEligibility> peers;
+  for(std::uint32_t d=0;d<3;++d)
+    peers.push_back({0,d,trial.parent->network(0).detector(d).detector_occurrence_id,d!=0});
+  const auto roster=RtcEventPeerPopulation::admit(selected,"frozen-support-test",std::move(peers));
+  const auto assessment=learn_rtc_event_assessment(selected,roster,2);
+  EXPECT_FALSE(assessment->population_handle()->eligible(0,0));
+  for(const auto &event:assessment->events())EXPECT_NE(event.detector,0u);
+  EXPECT_DOUBLE_EQ(trial.parent->network(0).value(NativeReadoutCoordinate::x,600,0),in.x(500,0));
+  EXPECT_TRUE(trial.parent->network(0).state(NativeReadoutCoordinate::x,600,0).valid());
+  EXPECT_THROW(trial.spikes->without_event_seeds(0,{true}),std::invalid_argument);
+  // Leave the target active and retire one of its otherwise eligible donors.
+  Trial survivor(in,10,RtcSpikeProtection::outside_source,{},std::nullopt,{false,true,false});
+  const auto donor=explicit_donor(survivor);
+  ASSERT_EQ(donor->cause(),RtcDonorFillCause::ready);
+  ASSERT_FALSE(donor->medians().empty());
+  for(const auto &sample:donor->medians())
+    EXPECT_EQ(sample.eligible,(std::vector<std::uint32_t>{2}));
+
+}
 TEST(rtc_disturbance_exclusion, distinct_events_and_segments_and_specific_failure_are_required) {
   RtcDisturbanceFacts f;f.numerical_output=f.original_available=f.fragmented_pair=true;
   f.event_scans={{1,0},{1,1}};EXPECT_FALSE(rtc_repeated_disturbance_rejection(f));
@@ -2787,4 +2916,20 @@ TEST(rtc_multidetector_caller, configured_point_requires_explicit_current_scope)
   EXPECT_THROW(caller::require_no_mask_scope(NativeObservationScope{152418,0,1},authority,false,true),std::invalid_argument);
   EXPECT_THROW(caller::require_no_mask_scope(NativeObservationScope{0,0,2},authority,false,true),std::invalid_argument);
   EXPECT_THROW(caller::require_no_mask_scope(NativeObservationScope{152418,0,2},"unknown",false,true),std::invalid_argument);
+}
+
+#include <citlali/core/pipeline/timestream_rtc_window_integrity.h>
+TEST(rtc_window_support, nonfinite_event_fit_cannot_be_counted_as_missing_samples) {
+    using namespace citlali::pipeline;
+    RtcEventCoordinateBackground background;
+    RtcEventRecovery recovery;
+    background.support_cause=RtcEventFitCause::insufficient_samples;
+    EXPECT_NO_THROW(require_finite_window_background(background, recovery));
+    background.cubic_with_offset.cause=RtcEventFitCause::nonfinite;
+    EXPECT_THROW(require_finite_window_background(background, recovery), std::overflow_error);
+    RtcJumpShortFit fit;
+    fit.cause=RtcJumpShortFitCause::context_truncated;
+    EXPECT_NO_THROW(require_finite_window_short_fit(fit));
+    fit.pre_scale_fit.cause=RtcEventFitCause::nonfinite;
+    EXPECT_THROW(require_finite_window_short_fit(fit), std::overflow_error);
 }

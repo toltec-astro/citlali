@@ -93,7 +93,8 @@ struct PointScienceInterval {
 
 inline std::vector<PointScienceInterval> validate_point_processing_binding(
     const YAML::Node &producer,const YAML::Node &input,const YAML::Node &processing,
-    const std::string &requested_sha256,const std::string &actual_sha256,std::size_t native_rows) {
+    const std::string &requested_sha256,const std::string &actual_sha256,std::size_t native_rows,
+    bool report_empty_projection=false) {
     using namespace point_binding_private;
     return checked_yaml([&] {
         require(sha256(requested_sha256) && requested_sha256==actual_sha256 &&
@@ -133,7 +134,8 @@ inline std::vector<PointScienceInterval> validate_point_processing_binding(
                 result.push_back({id,first,last});prior_end=last;
             }
         }
-        require(!result.empty(),"processing has no native science support");
+        require(!result.empty() || (report_empty_projection && processing["scans"].size()>0),
+                "processing has no native science support");
         return result;
     });
 }

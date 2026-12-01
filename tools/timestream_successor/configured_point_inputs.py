@@ -532,6 +532,8 @@ def prepare(
             filter_plan=row["profile"],
             detectors=[dict(channel=i, filter="lowpass") for i in range(row["channels"])],
         )
+        if "window_support" in effective.get("successor", {}).get("rtc", {}):
+            request["window_support"] = effective["successor"]["rtc"]["window_support"]
         disturbance = (
             effective.get("successor", {}).get("rtc", {}).get("disturbance_exclusion", "disabled")
         )

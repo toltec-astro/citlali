@@ -421,7 +421,7 @@ def test_default_cal_handoff_verifies_after_fits_before_publication(tmp_path, we
     _weighted_cli_handoff_case(tmp_path, weighted_config, monkeypatch, retain=False, changed=changed)
 
 
-def _weighted_cli_handoff_case(tmp_path, weighted_config, monkeypatch, *, retain, changed=False, science=False):
+def _weighted_cli_handoff_case(tmp_path, weighted_config, monkeypatch, *, retain, changed=False, science=False, rtc_evidence=None):
     weighted_config['runtime']['output_dir'] = str(tmp_path / 'reduced')
     weighted_config['successor']['rtc']['disturbance_exclusion'] = 'disabled'
     weighted_config['successor']['products'].update(fit_diagnostics=False, retain_intermediates=retain)
@@ -458,11 +458,13 @@ def _weighted_cli_handoff_case(tmp_path, weighted_config, monkeypatch, *, retain
         observation = destination / 'observation.json'
         observation.write_text('{}\n')
         return dict(effective_config=config, observation_request=observation,
-                    observation=152389, networks=[0, 7, 11], bindings=[])
+                    observation=152389, subobservation=0, scan=2, networks=[0, 7, 11], bindings=[])
 
     def native_call(native, request_path, directory, **kwargs):
         calls.append(kwargs)
         directory.mkdir()
+        if rtc_evidence is not None:
+            rtc_evidence(request_path.parent, directory / "products")
         return dict(terminal=kwargs['terminal'], execution=dict(requested_workers=6, effective_workers=2))
 
     def execute(prepared, work, reduction, native, request, record, **kwargs):

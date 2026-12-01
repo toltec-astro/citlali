@@ -1,5 +1,7 @@
 #pragma once
+#include <map>
 #include <set>
+#include <citlali/core/pipeline/timestream_rtc_window_support.h>
 #include <citlali/core/config/runtime_config.h>
 #include <citlali/core/pipeline/timestream_rtc_treatment_outcome.h>
 
@@ -464,7 +466,9 @@ inline const char *rtc_pipeline_decision_cause_name(RtcPipelineDecisionCause c) 
 // authority and exact evidence subject; Consider freezes a copy. The only
 // revision scope in this increment is explicitly supplied finite coefficients,
 // with existing event/support/motion/sampling/donor controls unchanged.
-enum class RtcOutcomeRequirement { every_coordinate, available_detector_outputs };
+enum class RtcOutcomeRequirement {
+  every_coordinate, available_detector_outputs, frozen_window_support
+};
 struct RtcPipelineSelection {
   std::shared_ptr<const RtcPipelineReassessment> subject;
   RtcPipelineSelectionIntent intent = RtcPipelineSelectionIntent::retain_development_candidate;
@@ -472,6 +476,9 @@ struct RtcPipelineSelection {
   std::vector<std::shared_ptr<const RtcNotchRecoveryPlan>> complete_revision;
   std::uint64_t next_attempt = 0;
   RtcOutcomeRequirement outcome_requirement = RtcOutcomeRequirement::every_coordinate;
+  // Full-acquisition scientific-use exclusions, addressed on this subject's
+  // network and column and checked against its physical detector occurrence.
+  std::map<std::pair<TimestreamNetworkId,std::uint32_t>,RtcScreenedWindowExclusion> support_exclusions;
 };
 struct RtcPipelineDecisionScope {
   TimestreamNetworkId network;
@@ -526,8 +533,21 @@ public:
       out->issues_.push_back({RtcPipelineDecisionCause::unavailable_outcome,
                              RtcPipelineDecisionScope{r.network,r.detector,r.coordinate}});
     if(s.outcome_requirement!=RtcOutcomeRequirement::every_coordinate &&
-        s.outcome_requirement!=RtcOutcomeRequirement::available_detector_outputs)
+        s.outcome_requirement!=RtcOutcomeRequirement::available_detector_outputs &&
+        s.outcome_requirement!=RtcOutcomeRequirement::frozen_window_support)
       throw std::invalid_argument("unknown RTC outcome requirement");
+    if(s.outcome_requirement==RtcOutcomeRequirement::frozen_window_support) {
+      for(const auto &[key,proof]:s.support_exclusions) {
+        const auto &[nw,d]=key;
+        const auto &column=outcome->conditioned_handle()->conditioned_handle()->column(nw,d);
+        proof.require_same_target(*plan->input_handle(),*column.source->plan_handle());
+        if((!proof.prior_ineligible() && !column.source->plan_handle()->domain().reject) ||
+           std::any_of(column.state.begin(),column.state.end(),[](auto state){return (state&3)!=0;}))
+          throw std::invalid_argument("RTC support: screened exclusion lacks paired numerical rejection");
+      }
+    } else if (!s.support_exclusions.empty()) {
+      throw std::invalid_argument("RTC support exclusions require their named outcome policy");
+    }
     if(!out->issues_.empty() && !out->empty_detector_completion_allowed()) {
       out->cause_=RtcPipelineDecisionCause::unavailable_outcome;return out;
     }
@@ -574,7 +594,8 @@ public:
 private:
   RtcPipelineDecision()=default;
   bool empty_detector_completion_allowed() const {
-    if(selection_->outcome_requirement!=RtcOutcomeRequirement::available_detector_outputs ||
+    const bool support_policy=selection_->outcome_requirement==RtcOutcomeRequirement::frozen_window_support;
+    if((!support_policy && selection_->outcome_requirement!=RtcOutcomeRequirement::available_detector_outputs) ||
        selection_->intent!=RtcPipelineSelectionIntent::retain_development_candidate ||
        !evidence_->outcome_handle()->conditioned_handle()->conditioned_handle()->after_lowpass())return false;
     using Key=std::pair<TimestreamNetworkId,std::uint32_t>;
@@ -589,8 +610,9 @@ private:
                 r->coordinate_stage_available(NativeReadoutCoordinate::r,row,true);
       }
       if(!present)empty.insert({c.network(),c.detector()});
+      if(support_policy && p.domain().reject && present)return false;
     }
-    if(empty.empty() || empty.size()==results.size())return false;
+    if(empty.empty() || (empty.size()==results.size() && !support_policy))return false;
     const auto &outcome=*evidence_->outcome_handle();
     for(const auto &issue:issues_) {
       if(!issue.scope || !empty.contains({issue.scope->network,issue.scope->detector}))return false;
@@ -599,7 +621,9 @@ private:
       const auto &conditioned=outcome.conditioned_handle()->spectrum(s.network,s.detector,s.coordinate);
       if(conditioned.cause!=RtcSpectralCause::insufficient_windows ||
          !conditioned.centering_support.empty())return false;
-      if(!original.available()) {
+      if(support_policy && !selection_->support_exclusions.contains({s.network,s.detector}))return false;
+      if(!original.available() && !(support_policy &&
+           (original.cause==RtcSpectralCause::insufficient_windows || original.cause==RtcSpectralCause::fixed_grid_unavailable))) {
         // Owner 2026-09-19: a wholly declared-invalid original pair stays
         // unavailable without blocking other detectors. No short, unassessed,
         // inconsistent or one-coordinate-only support is admitted here.

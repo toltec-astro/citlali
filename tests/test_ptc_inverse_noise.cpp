@@ -274,3 +274,58 @@ TEST(PtcEmpiricalMap, WeightedMapUsesCoefficientsWithoutPrecisionOrSourceMaskRei
     EXPECT_NE(PtcEmpiricalCoefficients::family,PtcUniformCoefficients::family);
     EXPECT_EQ(PtcEmpiricalCoefficients::interpretation,"empirical-analysis-coefficient-not-map-precision");
 }
+
+TEST(PtcInverseNoise, WindowSupportRemovesSparseDonorsBeforeLearningAndResetsNextSegment) {
+    const auto policy=PointWindowSupport::per_band_33_percent_v1;
+    auto x=fixture();
+    auto mask=PtcMask::Ones(x.rows(),x.cols()).eval(),free=mask;
+    free.col(7).setZero();
+    free(0,7)=free(1,7)=1;
+    x(0,7)+=1000.;
+    x(1,7)-=1000.;
+    auto absent=mask;absent.col(7).setZero();
+    for (const auto weighting:{PointWeighting::inverse_noise,PointWeighting::equal_control}) {
+        const auto fit=inverse_noise_ptc(x,mask,free,request(1),"physical segment A",weighting,policy);
+        const auto control=inverse_noise_ptc(x,absent,free,request(1),"physical segment A",weighting);
+        ASSERT_TRUE(fit.fit.converged)<<fit.fit.stopping_reason;
+        EXPECT_EQ(fit.detectors[7].window_exclusion,"insufficient-source-free-reference-pairs");
+        EXPECT_EQ(fit.detectors[7].reference_count,2u);
+        EXPECT_FALSE(fit.detectors[7].map_coefficient);
+        EXPECT_TRUE((fit.cleaned.causes.col(7)!=0).all());
+        EXPECT_DOUBLE_EQ((fit.cleaned.values-control.cleaned.values).norm(),0.);
+        for (int d=0; d<7; ++d) EXPECT_EQ(fit.detectors[d].reference_variance,control.detectors[d].reference_variance);
+        const auto later=inverse_noise_ptc(fixture(),mask,mask,request(1),"physical segment B",weighting,policy);
+        EXPECT_TRUE(later.detectors[7].window_exclusion.empty());
+        EXPECT_TRUE(later.detectors[7].map_coefficient);
+    }
+}
+
+TEST(PtcInverseNoise, WindowSupportRechecksPeerSupportAndPreservesNumericalFailures) {
+    const auto policy=PointWindowSupport::per_band_33_percent_v1;
+    auto x=fixture();
+    auto mask=PtcMask::Ones(x.rows(),x.cols()).eval(),free=mask;
+    // Detector 7 has two reference pairs, both shared with detector 6.
+    // Detector 6 initially has three pairs. After 7 leaves, it has only one.
+    free.block(0,0,2,6).setZero();free.rightCols(2).setZero();
+    free.block(0,6,3,1).setOnes();free.block(0,7,2,1).setOnes();
+    const auto result=inverse_noise_ptc(x,mask,free,request(1),"segment",PointWeighting::inverse_noise,policy);
+    EXPECT_EQ(result.detectors[7].reference_count,2u);
+    EXPECT_EQ(result.detectors[6].reference_count,1u);
+    EXPECT_FALSE(result.detectors[6].map_coefficient);
+    const auto short_map=fixture(4,8);
+    const auto four=PtcMask::Ones(4,8).eval();
+    EXPECT_THROW(inverse_noise_ptc(short_map,four,four,request(9),"invalid rank",PointWeighting::inverse_noise,policy),std::invalid_argument);
+    const auto short_fit=inverse_noise_ptc(short_map,four,four,request(4),"short physical segment",PointWeighting::inverse_noise,policy);
+    for (const auto &e:short_fit.detectors) {
+        EXPECT_EQ(e.window_exclusion,"insufficient-segment-rows-for-centered-rank");
+        EXPECT_EQ(e.reference_count,4u);
+    }
+    x.setConstant(4.);
+    const auto flat=inverse_noise_ptc(x,mask,mask,request(1),"segment",PointWeighting::inverse_noise,policy);
+    EXPECT_FALSE(flat.fit.converged);
+    for (const auto &e:flat.detectors) {
+        EXPECT_TRUE(e.window_exclusion.empty());EXPECT_EQ(e.reference_reason,"constant-or-nonfinite-reference");
+    }
+    x(0,7)=NAN;
+    EXPECT_THROW(inverse_noise_ptc(x,mask,free,request(1),"segment",PointWeighting::inverse_noise,policy),std::invalid_argument);
+}

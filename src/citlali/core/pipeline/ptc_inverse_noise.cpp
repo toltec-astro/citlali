@@ -105,10 +105,62 @@ std::vector<PtcDetectorNoiseEvidence> reference_noise(const PtcMatrix &values,
     }
     return evidence;
 }
+// Count only conditions that can be established from the masks. A failed
+// numerical fit, ambiguous pairwise overlap or constant reference is never
+// reinterpreted as detector-local scarcity.
+void exclude_short_windows(PtcMask &admitted, const PtcMask &source_free,
+    const PtcSolverRequest &request, std::vector<PtcDetectorNoiseEvidence> &removed) {
+    for (;;) {
+        std::vector<PtcDetectorNoiseEvidence> counts(admitted.cols());
+        for (Eigen::Index t=0; t<admitted.rows(); ++t) {
+            std::size_t simultaneous=0, donors=0;
+            for (Eigen::Index d=0; d<admitted.cols(); ++d) {
+                if (!admitted(t,d)) continue;
+                ++simultaneous;
+                if (source_free(t,d)) ++donors;
+            }
+            for (Eigen::Index d=0; d<admitted.cols(); ++d) {
+                if (!admitted(t,d)) continue;
+                auto &e=counts[d];
+                ++e.eligible_count;
+                if (!source_free(t,d)) continue;
+                ++e.source_free_count;
+                if (donors>=2) ++e.reference_count;
+                if (simultaneous>=static_cast<std::size_t>(request.rank))
+                    ++e.application_opportunities;
+            }
+        }
+        const auto active_columns=std::count_if(counts.begin(),counts.end(),
+            [](const auto &e){return e.eligible_count>0;});
+        bool changed=false;
+        for (Eigen::Index d=0; d<admitted.cols(); ++d) {
+            if (!removed[d].window_exclusion.empty()) continue;
+            auto &e=counts[d];
+            if (!e.eligible_count) e.window_exclusion="no-eligible-input";
+            else if (e.reference_count<=2) e.window_exclusion="insufficient-source-free-reference-pairs";
+            else if (active_columns>=request.rank && admitted.rows()<=request.rank)
+                e.window_exclusion="insufficient-segment-rows-for-centered-rank";
+            else if (e.eligible_count<static_cast<std::size_t>(request.rank))
+                e.window_exclusion="insufficient-observed-als-basis-update-rows";
+            else if (active_columns>=request.rank && e.application_opportunities<2)
+                e.window_exclusion="insufficient-source-free-map-variance-opportunities";
+            else continue;
+            e.reference_reason=e.window_exclusion;
+            e.remaining_reason="reference-noise-unavailable";
+            changed=changed || e.eligible_count>0;
+            removed[d]=std::move(e);
+            admitted.col(d).setZero();
+        }
+        // Every further pass has strictly fewer eligible columns. A detector
+        // previously used as another's sole donor can no longer qualify it.
+        if (!changed) return;
+    }
+}
+
 }
 
 PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
-    const PtcMask &eligible,const PtcMask &source_free,PtcSolverRequest request,std::string scope,PointWeighting weighting) {
+    const PtcMask &eligible,const PtcMask &source_free,PtcSolverRequest request,std::string scope,PointWeighting weighting,PointWindowSupport window_support) {
     if(weighting!=PointWeighting::inverse_noise && weighting!=PointWeighting::equal_control)
         throw std::invalid_argument("POINT unsupported weighting control");
     if(values.rows()<1 || values.cols()<1 || eligible.rows()!=values.rows() || eligible.cols()!=values.cols() ||
@@ -119,12 +171,26 @@ PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
         if(eligible(t,d) && !std::isfinite(values(t,d)))
             throw std::invalid_argument("PTC inverse noise eligible calibrated value is nonfinite");
     PtcInverseNoiseResult out;out.scope=std::move(scope);out.fit.request=request;
-    out.detectors=reference_noise(values,eligible,source_free);
+    out.effective_eligible=eligible;
+    std::vector<PtcDetectorNoiseEvidence> removed;
+    if (window_support==PointWindowSupport::per_band_33_percent_v1) {
+        if (request.method!=PtcMethod::observed_als || request.rank<=0)
+            throw std::invalid_argument("window support requires the configured positive-rank observed ALS");
+        if (request.rank>values.cols())
+            throw std::invalid_argument("PTC configured rank exceeds network detector count");
+        removed.resize(values.cols());
+        exclude_short_windows(out.effective_eligible,source_free,request,removed);
+    } else if (window_support!=PointWindowSupport::historical) {
+        throw std::invalid_argument("PTC unknown window support policy");
+    }
+    out.detectors=reference_noise(values,out.effective_eligible,source_free);
+    for (std::size_t d=0; d<removed.size(); ++d) {
+        if (!removed[d].window_exclusion.empty()) out.detectors[d]=std::move(removed[d]);
+    }
     for(auto &e:out.detectors) {
         e.weighting=weighting;
         if(e.cleaning_coefficient && weighting==PointWeighting::equal_control)e.cleaning_coefficient=1.;
     }
-    out.effective_eligible=eligible;
     out.cleaned.values=PtcMatrix::Zero(values.rows(),values.cols());
     out.cleaned.causes=PtcMask::Constant(values.rows(),values.cols(),17);
     for(Eigen::Index d=0;d<values.cols();++d) {
@@ -180,10 +246,10 @@ PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
 }
 
 PtcInverseNoiseFruitResult inverse_noise_fruit(std::shared_ptr<const FruitResidual> residual,
-    const PtcMask &source_free,PtcSolverRequest request,std::string scope,PointWeighting weighting) {
+    const PtcMask &source_free,PtcSolverRequest request,std::string scope,PointWeighting weighting,PointWindowSupport window_support) {
     if(!residual)throw std::invalid_argument("PTC inverse noise requires an exact FRUIT residual");
     PtcInverseNoiseFruitResult out;out.residual=std::move(residual);
-    out.noise=inverse_noise_ptc(out.residual->values(),out.residual->eligible(),source_free,request,std::move(scope),weighting);
+    out.noise=inverse_noise_ptc(out.residual->values(),out.residual->eligible(),source_free,request,std::move(scope),weighting,window_support);
     out.total=PtcMatrix::Zero(out.noise.cleaned.values.rows(),out.noise.cleaned.values.cols());
     for(Eigen::Index t=0;t<out.total.rows();++t)for(Eigen::Index d=0;d<out.total.cols();++d)
         if(out.noise.cleaned.causes(t,d)==0) {

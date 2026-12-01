@@ -51,12 +51,14 @@ struct Fixture {
     std::shared_ptr<const RtcJumpConsistencyDecision> decision;
     std::shared_ptr<const RtcJumpTransitionRequest> request;
     std::shared_ptr<const RtcJumpTransitionEvidence> transition;
-    explicit Fixture(const Input &in, RtcSpikeProtection protection=RtcSpikeProtection::outside_source) {
+    explicit Fixture(const Input &in, RtcSpikeProtection protection=RtcSpikeProtection::outside_source,
+                     const std::vector<bool> &excluded={}) {
         parent=in.freeze(); val=ValSnapshot::initial(parent);
         spikes=learn_rtc_spike_candidates(NativePairedReadoutView::full(parent),val,
             RtcSpikeSourceProtection::admit(parent,"jump-test-protection",protection),1);
+        if(!excluded.empty()) spikes=spikes->without_event_seeds(0,excluded);
         std::vector<RtcEventPeerEligibility> peers;
-        for (std::uint32_t d=0;d<3;++d) peers.push_back({0,d,parent->network(0).detectors()[d].detector_occurrence_id,true});
+        for (std::uint32_t d=0;d<3;++d) peers.push_back({0,d,parent->network(0).detectors()[d].detector_occurrence_id,excluded.empty() || !excluded.at(d)});
         assessment=learn_rtc_event_assessment(spikes,RtcEventPeerPopulation::admit(spikes,"jump-test-peers",std::move(peers)),2);
         review=RtcEventAssessmentDecision::consider(assessment,val,3);
         amplitude=RtcJumpAmplitudeDecision::consider(review,val,4);

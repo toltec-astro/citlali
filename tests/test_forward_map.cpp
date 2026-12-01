@@ -260,3 +260,149 @@ TEST(ForwardMap, SourceOffsetZeroAndDetectorRotationSign) {
     auto wrong_frame=s;wrong_frame.frame=AstRtcMapFrame::fk5_tan;
     EXPECT_THROW(wrong_frame.outside_source_radius(0,0,35),std::invalid_argument);
 }
+
+#include "../src/citlali/cli/point_native_schedule.h"
+
+TEST(ForwardMap, WeightedPointPreservesRelativeNetworkPhaseAtMovingSourceMask) {
+    NativeTelescopeData d;
+    auto pair = [](double a, double b) { Eigen::VectorXd v(2); v << a,b; return v; };
+    d["TelTime"] = pair(0, 1);
+    d["TelAzAct"] = pair(.4, .4 + .002);
+    d["SourceAz"] = pair(.4, .4);
+    d["TelElAct"] = d["SourceEl"] = pair(.6, .6);
+    d["TelAzCor"] = d["TelElCor"] = pair(0, 0);
+    const RawTelescopeTrajectory trajectory(d);
+    const NativePointingOffsetModel offsets({{"az",pair(0,0)},{"alt",pair(0,0)}}, pair(0,1));
+    for (double phase : {0., .025}) {
+        std::vector<double> native{.02+phase,.1+phase,.18+phase,.26+phase}, used;
+        const auto s = citlali::cli::detail::weighted_point_native_schedule(
+                native, 1, 2, 2, trajectory, offsets, 0, 0, used);
+        ASSERT_EQ(used, (std::vector<double>{.1+phase,.26+phase}));
+        const auto xy = s.source_offset.detector_tangent_deg(0, 0);
+        const auto mask = s.source_offset.outside_source_radius(0, 0, 38.);
+        for (int i = 0; i < 2; ++i) {
+            const double xdeg = used[i] * .002 * std::cos(.6) * 180. / std::acos(-1.);
+            EXPECT_NEAR(xy(i,0), xdeg, 1e-12);
+            EXPECT_NEAR(xy(i,1), 0, 1e-12);
+            EXPECT_EQ(mask[i], xdeg * 3600. > 38.);
+        }
+    }
+}
+
+TEST(ForwardMap, WeightedSciencePreservesRelativeNetworkPhaseAtMovingPointing) {
+    NativeTelescopeData d;
+    auto pair = [](double a, double b) { Eigen::VectorXd v(2); v << a,b; return v; };
+    d["TelTime"] = pair(0,1);
+    d["TelRa"] = pair(.4,.406);
+    d["TelDec"] = d["ActParAng"] = pair(0,0);
+    d["TelAzAct"] = pair(.4,.402);
+    d["SourceAz"] = pair(.4,.4);
+    d["TelElAct"] = d["SourceEl"] = pair(.6,.6);
+    d["TelAzCor"] = d["TelElCor"] = pair(0,0);
+    const RawTelescopeTrajectory trajectory(d);
+    const NativePointingOffsetModel offsets({{"az",pair(0,0)},{"alt",pair(0,0)}}, pair(0,1));
+    for (double phase : {0., .025}) {
+        std::vector<double> native{.02+phase,.1+phase,.18+phase,.26+phase}, used;
+        const auto pointing = citlali::cli::detail::weighted_point_native_schedule(
+            native,1,2,2,trajectory,offsets,.4,0.,used,true);
+        ASSERT_EQ(used, (std::vector<double>{.1+phase,.26+phase}));
+        ASSERT_TRUE(pointing.celestial);
+        const auto xy = pointing.celestial->detector_tangent_deg(0,0);
+        for (int i=0; i<2; ++i) {
+            EXPECT_NEAR(xy(i,0), std::tan(.006*used[i])*180/std::acos(-1.), 1e-12);
+            EXPECT_NEAR(xy(i,1), 0, 1e-12);
+        }
+    }
+}
+
+namespace {
+void check_weighted_native_map(bool science) {
+    using citlali::cli::detail::weighted_point_native_schedule;
+    using citlali::cli::detail::append_weighted_native_map_member;
+    auto pair=[](double a,double b){Eigen::VectorXd x(2);x<<a,b;return x;};
+    const double arcsec=std::acos(-1.)/(180.*3600.);
+    constexpr double ra=.4, elevation=.6;
+    // Deliberately different AltAz and celestial rates expose a frame mix-up.
+    for (const int direction:{-1,1}) {
+        SCOPED_TRACE(direction);
+        NativeTelescopeData tel;
+        tel["TelTime"]=pair(0.,1.);
+        tel["TelAzAct"]=pair(.4,.4+direction*128.*arcsec/std::cos(elevation));
+        tel["SourceAz"]=pair(.4,.4);
+        tel["TelElAct"]=tel["SourceEl"]=pair(elevation,elevation);
+        tel["TelRa"]=pair(ra,ra+direction*96.*arcsec);
+        tel["TelDec"]=tel["ActParAng"]=tel["TelAzCor"]=tel["TelElCor"]=pair(0.,0.);
+        const RawTelescopeTrajectory trajectory(tel);
+        const NativePointingOffsetModel offsets({{"az",pair(0,0)},{"alt",pair(0,0)}},tel["TelTime"]);
+        const auto wcs=science ? AstRtcTanGrid::centered(ra,0.,1.,100./3600.,2./3600.) :
+                                 AstRtcTanGrid::source_offset(1.,100./3600.,2./3600.);
+        const ForwardMapGrid grid{wcs.rows,wcs.columns,"native-two-phase-grid"};
+        std::vector<double> values,expected_weight(grid.rows*grid.columns,0.),expected_signal(expected_weight.size(),0.);
+        std::vector<ForwardMapMember> members;
+        for (int nw=0;nw<2;++nw) {
+            const double phase=nw/32.;
+            std::vector<double> native{.01,.0625,.1,.125,.20,.25,.30,.375,.45,.5},assigned;
+            for (std::size_t i=0;i<native.size();++i) {
+                native[i]+=phase;
+                if (nw==0 && i>=6) native[i]+=.125; // Missing native readout between physical occurrences.
+            }
+            const auto pointing=weighted_point_native_schedule(native,1,2,5,trajectory,offsets,ra,0.,assigned,science);
+            const PtcMatrix coordinates=pointing.map_coordinates(0.,0.);
+            const auto network=std::to_string(nw), detector="physical-channel-"+network;
+            // The segment starts at slot 1. Indexing by compact row after the
+            // gap would move the surviving samples into the wrong pixels.
+            PtcMapPublicationIdentity id{"ptc-"+network,"apply-"+network,"cal-"+network,
+                "rtc-"+network,"processing","observation","physical-scan","support-"+network,
+                nw,0,1,{detector},{1,2,3,4}};
+            PtcMatrix data(4,1);
+            for (int t=0;t<4;++t) data(t,0)=100*nw+t+1;
+            auto causes=PtcMask::Zero(4,1).eval();
+            std::vector<std::vector<std::uint16_t>> cal(1,std::vector<std::uint16_t>(5,cal_available));
+            if (nw==0) causes(1,0)=1;
+            else cal[0][4]=cal_rtc_unavailable;
+            const auto q=PtcMapPublication::bind_verified_segment(id,data,causes,true);
+            const double variance=nw ? 4. : 2.;
+            PtcDetectorNoiseEvidence noise;
+            noise.eligible_count=noise.source_free_count=noise.reference_count=noise.remaining_count=3;
+            noise.reference_reason=noise.remaining_reason="available";
+            noise.reference_variance=noise.remaining_variance=variance;
+            noise.cleaning_coefficient=noise.map_coefficient=1./variance;
+            const auto g=PtcEmpiricalCoefficients::publish(q,"coeff-"+network,"fit-"+network,
+                {{detector,noise}},id.support_reference);
+            const auto admission=ValEmpiricalMapAdmission::bind(q,g,
+                {id.publication,id.cal_parent,id.rtc_grid,id.detectors,id.slots});
+            for (std::size_t t=0;t<4;++t) {
+                const auto pixel=append_weighted_native_map_member(*q,*g,admission,t,0,cal,coordinates,
+                                                                   wcs,grid,true,values,members);
+                const bool available=nw==0 ? t!=1 : t!=3;
+                EXPECT_EQ(pixel.has_value(),available);
+                // Analytic motion and network phase put every occurrence on a
+                // distinct integer pixel, including the two absent ones.
+                const auto seconds=(t+1)/8.+phase+((nw==0 && t>=2) ? .125 : 0.);
+                const int shift=direction*std::lround((science ? 96. : 128.)*seconds);
+                const auto column=static_cast<std::size_t>(static_cast<int>(grid.columns/2)-shift);
+                const auto expected=(grid.rows/2)*grid.columns+column;
+                if (available) {
+                    ASSERT_TRUE(pixel);EXPECT_EQ(*pixel,expected);
+                    expected_weight[expected]=1./variance;expected_signal[expected]=data(t,0);
+                }
+            }
+        }
+        ASSERT_EQ(members.size(),6u);
+        const auto map=ForwardMapOperator::resolve(grid,"two-native-networks",values.size(),std::move(members),{0,{}});
+        const auto image=map.apply("two-native-networks",values);
+        EXPECT_EQ(map.normalization(),expected_weight);
+        for (std::size_t p=0;p<expected_weight.size();++p) {
+            EXPECT_EQ(map.contributing_hits()[p],expected_weight[p]>0. ? 1u : 0u);
+            if (expected_weight[p]>0.) EXPECT_DOUBLE_EQ(image.signal[p],expected_signal[p]);
+        }
+    }
+}
+}
+
+TEST(ForwardMap, WeightedPointMapsNativePhasesBothSlewsAndLeavesGap) {
+    check_weighted_native_map(false);
+}
+TEST(ForwardMap, WeightedScienceMapsNativePhasesBothSlewsAndLeavesGap) {
+    check_weighted_native_map(true);
+}

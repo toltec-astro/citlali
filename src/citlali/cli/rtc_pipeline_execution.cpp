@@ -5,6 +5,8 @@
 #include "native_rtc_run_report.h"
 #include "point_observation_pass.h"
 #include "point_cal_handoff.h"
+#include "rtc_window_support.h"
+#include <citlali/core/pipeline/timestream_rtc_window_integrity.h>
 #include <charconv>
 #include <cerrno>
 #include <cstdlib>
@@ -159,7 +161,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     const citlali::cli::NativePtcSetup *prepared_ptc=nullptr,
     const std::string &expected_input_sha256={},const YAML::Node *setup_request=nullptr,
     citlali::cli::detail::PointCalNetwork *point_cal=nullptr,
-    citlali::pipeline::RtcWorkerTeam *worker_team=nullptr) {
+    citlali::pipeline::RtcWorkerTeam *worker_team=nullptr,
+    citlali::cli::detail::RtcWindowSupportPass *support_pass=nullptr) {
   using citlali::cli::RtcInvocation;using citlali::cli::DevelopmentTerminal;
   const bool development = invocation == RtcInvocation::development_default;
   std::array<std::string,4> arguments{"citlali",input_path.string(),output_path.string(),
@@ -280,6 +283,11 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     require(cfg["network"].as<int>()==nw && cfg["observation"].as<int>()==obs,"requested raw scope mismatch");
     const bool reference=cfg["development_reference"] && cfg["development_reference"].as<std::string>()=="bright-point-base-v1";
     const bool configured=citlali::cli::detail::configured_map_scope(cfg,obs,sub,scan);
+    if(cfg["window_support"])
+      require(support_pass && configured && common && development && endpoint==DevelopmentTerminal::cal &&
+          cfg["window_support"].as<std::string>()==rtc_window_support_policy && !cfg["rtc_whole_run_quarantine"] &&
+          !cfg["point_transfer_runtime_profile"] && !cfg["rtc_source_probe"],
+          "unsupported RTC acquisition support policy, route or experiment");
     if(cfg["disturbance_exclusion"])require(configured && development &&
         cfg["disturbance_exclusion"].as<std::string>()==RtcDisturbanceExclusionPlan::identity &&
         !cfg["point_transfer_runtime_profile"] && !cfg["rtc_whole_run_quarantine"] && !cfg["rtc_source_probe"],
@@ -509,6 +517,20 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       factors.push_back(field(*aptrow,"flxscale"));
       peer_good.push_back(field(*aptrow,"flag")==0 && field(*aptrow,"flag2")==0);
     }
+    if(support_pass && support_pass->frozen) {
+      const auto &roster=support_pass->receipt["roster"];
+      require(channels.size()==roster.size() && channels.size()==support_pass->excluded.size() &&
+              support_pass->receipt["original_parent"].as<std::string>()==mapping->paired_xr_record_id &&
+              support_pass->receipt["input_sha256"].as<std::string>()==checked_config_sha(),
+              "RTC support: frozen acquisition differs at recomputation");
+      for(std::size_t d=0;d<channels.size();++d) {
+        require(roster[d]["detector_occurrence"].as<std::string>()==detectors[d].detector_occurrence_id &&
+            roster[d]["channel"].as<int>()==channels[d] &&
+            (roster[d]["state"].as<std::string>()=="prior_ineligible")==!tune.valid[channels[d]],
+            "RTC support: frozen detector identity or upstream eligibility changed");
+        if(support_pass->excluded[d]) peer_good[d]=false;
+      }
+    }
     std::vector<std::uint32_t> quarantine;
     std::optional<fs::path> quarantine_path;
     if(cfg["rtc_whole_run_quarantine"]) {
@@ -638,6 +660,14 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       auto result=operation();seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-at).count();return result;};
     performance.mark("spike_screen_start");
     auto spikes=measure(learn_seconds,[&]{return learn_rtc_spike_candidates(view,val,protection,1);});
+    if(support_pass) {
+      for(const auto &block:spikes->blocks())for(const auto &coordinate:block.coordinates) {
+        const auto fatal=RtcSpikeNoiseCause::admitted_nonfinite | RtcSpikeNoiseCause::arithmetic_nonfinite;
+        require(!(unsigned(coordinate.cause)&unsigned(fatal)), "RTC support: invalid arithmetic in original spike screen");
+      }
+      if(support_pass->frozen && std::any_of(support_pass->excluded.begin(),support_pass->excluded.end(),[](bool v){return v;}))
+        spikes=spikes->without_event_seeds(nw,support_pass->excluded);
+    }
     performance.mark("spike_screen_complete");
     std::shared_ptr<const RtcCommonModeEvidence> health;
     double health_seconds=0;
@@ -688,8 +718,14 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     for(std::uint32_t d=0;d<channels.size();++d)
       peers.push_back({nw,d,detectors[d].detector_occurrence_id,
                        peer_good[d] && tune.valid[channels[d]]});
-    auto peer=RtcEventPeerPopulation::admit(spikes,
-        "exact-projected-APT-population:flag=flag2=0:Tune-valid:"+apt_identity,std::move(peers));
+    auto peer_authority="exact-projected-APT-population:flag=flag2=0:Tune-valid:"+apt_identity;
+    if(support_pass && support_pass->frozen) {
+      std::string exclusions;
+      for(std::size_t d=0;d<channels.size();++d)if(support_pass->excluded[d])
+        exclusions+=detectors[d].detector_occurrence_id+"\n";
+      peer_authority+=":window-support:"+citlali::utils::sha256(exclusions);
+    }
+    auto peer=RtcEventPeerPopulation::admit(spikes,peer_authority,std::move(peers));
     RtcPeerExecution peer_execution{worker_team};
     auto event_evidence=measure(learn_seconds,[&]{return learn_rtc_event_assessment(spikes,peer,2,&peer_execution);});
     performance.detector_peer_work(peer_execution.detector_jobs,peer_execution.peak_active_detectors);
@@ -706,6 +742,28 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     auto remeasurement=measure(learn_seconds,[&]{return RtcJumpReassessmentEvidence::learn(remeasure_request,13);});
     auto reassessment=measure(consider_seconds,[&]{return RtcJumpReassessmentDecision::consider(remeasurement,val,14);});
     auto admitted=measure(consider_seconds,[&]{return RtcJumpAdmissionDecision::consider(reassessment,val,15);});
+    if (support_pass) {
+      for (std::size_t i=0; i<event_evidence->events().size(); ++i) {
+        const auto &event=event_evidence->events()[i];
+        for (std::size_t c=0; c<2; ++c) {
+          require_finite_window_background(event.background[c], event.recovery[c]);
+          require_finite_window_short_fit(short_evidence->coordinates().at(i)[c]);
+          require(amplitude->coordinates().at(i)[c].cause!=RtcJumpAmplitudeCause::arithmetic_nonfinite &&
+                  consistency->coordinates().at(i)[c].cause!=RtcJumpConsistencyCause::arithmetic_nonfinite &&
+                  transition->coordinates().at(i)[c].cause!=RtcJumpTransitionCause::nonfinite,
+                  "RTC window support: nonfinite jump decision or transition");
+        }
+      }
+      for (std::size_t i=0; i<refit->coordinates().size(); ++i) {
+        for (std::size_t c=0; c<2; ++c) {
+          const auto &fit=refit->coordinates()[i][c];
+          require_finite_window_background(fit.primary, fit.recovery);
+          require_finite_window_short_fit(fit.shorter);
+          require(remeasurement->coordinates().at(i)[c].transition.cause!=RtcJumpTransitionCause::nonfinite,
+                  "RTC window support: nonfinite remeasured transition");
+        }
+      }
+    }
     performance.mark("transient_assessment_complete");
     const auto transients_finished=std::chrono::steady_clock::now();
     auto native=ValNativeRealization::create(parent,{ValProducer::align,1},1,ValNativeProductRole::original_input,nw);
@@ -725,6 +783,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
 
     performance.mark("initial_spectra_complete");
     auto lines=measure(learn_seconds,[&]{return RtcLinePowerEvidence::learn(spectral,val,RtcLinePowerProfile::initial_2_hz,19);});
+    if (support_pass) for (const auto &coord:lines->coordinates())
+      require(coord.cause!=RtcLinePowerCause::arithmetic_unavailable,"RTC window support: nonfinite line power");
     auto joint=measure(consider_seconds,[&]{return RtcLinePowerConsideration::rank(lines,
         RtcSpectralTransientConsideration::consider(spectral,val,events,val,20),21);});
     performance.mark("initial_learn_complete");
@@ -904,6 +964,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       }
       write_yaml(output/"step-evidence.yaml",step_chain);
     }
+    if(support_pass && support_pass->frozen)
+      receipt["window_support_sha256"]=citlali::utils::sha256(yaml_bytes(support_pass->receipt));
     unsigned rtc_export_files=0;
     std::vector<std::pair<std::string,fs::path>> receipt_sections;
     if(point_cal) {
@@ -977,6 +1039,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       std::vector<std::vector<std::shared_ptr<const RtcDonorFillPlan>>> donors(channels.size());
       for(const auto &event:selected.events){
         auto donor=RtcDonorFillPlan::consider(event,selected.facts,transient,val,24+event.event);
+        if (support_pass) require(donor->cause()!=RtcDonorFillCause::arithmetic_nonfinite,
+                                  "RTC window support: nonfinite donor estimate");
         donors[donor->event().detector].push_back(donor);
       }
       std::shared_ptr<const RtcEventTreatmentDecision> decision;
@@ -997,6 +1061,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         selected.facts=decision->facts_handle();
         YAML::Node decisions(YAML::NodeType::Sequence);
         for(const auto &r:decision->records()){
+          if (support_pass && r.donor)
+            require(r.donor->cause()!=RtcDonorFillCause::arithmetic_nonfinite,
+                    "RTC window support: nonfinite donor estimate");
           YAML::Node n;n["event"]=r.event;n["channel"]=channels[r.detector];n["network"]=r.network;
           n["seed_earlier_row"]=spikes->candidates()[events->evidence_handle()->events()[r.event].seed].earlier_row;
           n["origin_unix_seconds"]=events->evidence_handle()->events()[r.event].origin;
@@ -1057,7 +1124,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           s.centered_notch=cfg["finite_notch"].as<std::vector<double>>();
         }
         RtcNotchRecoveryDomain domain;domain.identity=filter_input ? filter_input->identity : "152390-a2000-235arcsec-s-experiment-only";
-        domain.reject=std::find(quarantine.begin(),quarantine.end(),d)!=quarantine.end();
+        domain.reject=std::find(quarantine.begin(),quarantine.end(),d)!=quarantine.end() ||
+            (support_pass && support_pass->frozen && support_pass->excluded[d]);
         if(point_rejection)for(auto r:point_rejection->rejected_runs(d))
           domain.rejected_physical_runs.push_back({r.first,r.past_last});
         domain.detector_array_association=detectors[d].detector_association_record_id;
@@ -1073,6 +1141,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         arm["speed_support_authority"]="rtc-fixed-filter-original-speed-support-2026-09-16";
         auto candidate=RtcLineTransferCandidate::bind(lines,nw,d,s);
         auto assessment=RtcLineTransferAssessment::consider(candidate,joint,val,100+d);
+        if (support_pass) for (const auto &coord:assessment->coordinates())
+          require(coord.cause!=RtcLineTransferCause::arithmetic_unavailable,
+                  "RTC window support: nonfinite line transfer");
         plans.push_back(RtcNotchRecoveryPlan::consider(assessment,transient,val,domain,200+d,continuity ? donors[d] : std::vector<std::shared_ptr<const RtcDonorFillPlan>>{},decision,continuity));
       }
       performance.mark("detector_plans_complete");
@@ -1087,6 +1158,55 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       performance.mark("RTC_apply_complete");
       std::shared_ptr<const RtcNativeSpectralEvidence> cached_final_spectral;
       std::shared_ptr<const RtcTreatmentOutcomeEvidence> cached_final_outcome;
+      if(support_pass) {
+        cached_final_spectral=RtcNativeSpectralEvidence::learn_conditioned(result->native_product(true,val),val,cadence,1010);
+        cached_final_outcome=RtcTreatmentOutcomeEvidence::learn(spectral,cached_final_spectral,1011);
+        const auto &grid=spectral->network(nw);
+        auto &pass=*support_pass;
+        auto &report=pass.receipt;
+        if(!pass.frozen) {
+          report["schema"]="point-science-window-support/v1";report["policy"]=rtc_window_support_policy;
+          report["observation"]=obs;report["subobservation"]=sub;report["scan"]=scan;
+          report["network"]=nw;report["band"]=health_array;report["interval"]="acquisition";
+          report["input_sha256"]=checked_config_sha();report["effective_config_sha256"]=cfg["effective_config"]["sha256"];
+          report["original_parent"]=mapping->paired_xr_record_id;report["native_time_sha256"]=receipt["native_time_sha256"];
+          report["fft_samples"]=grid.fft_samples;report["minimum_windows"]=RtcInitialSpectralPolicy::minimum_windows;
+          report["first_native_row"]=axis->first_native_row();report["past_last_native_row"]=axis->past_last_native_row();
+          pass.excluded.assign(channels.size(),false);
+        } else {
+          require(report["native_time_sha256"].as<std::string>()==receipt["native_time_sha256"].as<std::string>() &&
+              report["fft_samples"].as<std::size_t>()==grid.fft_samples,"RTC support: changed native times or grid during recomputation");
+        }
+        YAML::Node added(YAML::NodeType::Sequence);
+        for(std::size_t d=0;d<channels.size();++d) {
+          auto row=citlali::cli::detail::rtc_window_support_row(*cached_final_outcome,nw,d,channels[d],
+              detectors[d].detector_occurrence_id,tune.valid[channels[d]],runs);
+          if(pass.excluded[d]) {
+            const auto &column=*result->detector_results().at(d);
+            for(auto i=axis->first_native_row();i<axis->past_last_native_row();++i)
+              for(auto c:{NativeReadoutCoordinate::x,NativeReadoutCoordinate::r})
+                require(!column.coordinate_stage_available(c,i,true),"RTC support: excluded detector retained sample");
+          }
+          if(!pass.final_run && !pass.proofs.contains({nw,static_cast<std::uint32_t>(d)}) &&
+             row["state"].as<std::string>()!="retained") {
+            auto proof=RtcScreenedWindowExclusion::consider(*cached_final_outcome,nw,d,!tune.valid[channels[d]]);
+            pass.proofs.emplace(std::pair{nw,static_cast<std::uint32_t>(d)},std::move(proof));
+          }
+          pass.record(d,std::move(row),added);
+        }
+        if(!pass.final_run) {
+          pass.finish_screen(added);
+          write_yaml(root_output/"screened-support.yaml",report);
+          return 0; // provisional arrays and donor/peer estimates end here
+        }
+        std::string support_sha;
+        write_yaml(root_output/"window-support.yaml",support_pass->receipt,&support_sha);
+        receipt["window_support_sha256"]=support_sha;
+        if(point_cal) {
+          point_cal->window_support=support_pass->receipt;
+          point_cal->learning["window_support_sha256"]=support_sha;
+        }
+      }
       if(cfg["disturbance_exclusion"]) {
         require(configured && development && decision && !cfg["point_transfer_runtime_profile"] &&
             !cfg["rtc_whole_run_quarantine"] && !cfg["rtc_source_probe"] &&
@@ -1099,8 +1219,10 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         drops["evaluation_state"]="incomplete";drops["application_state"]="not_applied";
         drops["input_detectors"]=channels.size();
         write_yaml(root_output/"detector-drops.yaml",drops);
-        cached_final_spectral=RtcNativeSpectralEvidence::learn_conditioned(result->native_product(true,val),val,cadence,1010);
-        cached_final_outcome=RtcTreatmentOutcomeEvidence::learn(spectral,cached_final_spectral,1011);
+        if(!cached_final_spectral) {
+          cached_final_spectral=RtcNativeSpectralEvidence::learn_conditioned(result->native_product(true,val),val,cadence,1010);
+          cached_final_outcome=RtcTreatmentOutcomeEvidence::learn(spectral,cached_final_spectral,1011);
+        }
         const auto exclusion=RtcDisturbanceExclusionPlan::consider(result,cached_final_outcome,jumps);
         std::size_t empty=0,dropped=0;
         drops["detectors"]=YAML::Node(YAML::NodeType::Sequence);
@@ -1351,7 +1473,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
                                                         RtcPipelineSelectionIntent::require_scientific_qualification,
                 supplied["authority"].as<std::string>(),supplied["purpose"].as<std::string>(),
                 supplied["positive_rationale"].as<std::string>(),{},0};
-            if(development)selection->outcome_requirement=RtcOutcomeRequirement::available_detector_outputs;
+            if(development)selection->outcome_requirement=support_pass ?
+                RtcOutcomeRequirement::frozen_window_support : RtcOutcomeRequirement::available_detector_outputs;
+            if(support_pass) selection->support_exclusions=support_pass->proofs;
           }
           const auto disposition=RtcPipelineDecision::consider(reassessment,val,selection,consequences.empty()?1400:9100);
           const auto decision_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-decision_started).count();
@@ -1492,6 +1616,14 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         write_yaml(diagnostic,point_cal->unavailable_report(receipt["donor_continuity"]["terminal"]),&sha);
         point_cal->unavailable_receipt["path"]=diagnostic.string();
         point_cal->unavailable_receipt["sha256"]=sha;
+      }
+      if(support_pass) {
+        bool independent_survivor=false;
+        for(const auto &r:support_pass->receipt["roster"])
+          independent_survivor|=r["state"].as<std::string>()=="retained";
+        // The band/interval authority receives the full network alongside its
+        // zero-support CAL arrays. Unrelated CAL failures keep the normal error.
+        if(!independent_survivor) return 0;
       }
       std::cerr<<"successor.CAL_no_calibrated_output: no sample has supported calibration; inspect "<<diagnostic<<'\n';
       return 2;
@@ -1678,10 +1810,30 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   std::vector<int> codes(ids.size(),-1);std::vector<double> seconds(ids.size());
   auto execute_network=[&](std::size_t i, RtcWorkerTeam *team) {
     const auto start=std::chrono::steady_clock::now();
+    std::optional<citlali::cli::detail::RtcWindowSupportPass> support;
+    if(configs[i]["window_support"]) {
+      support.emplace();
+      while(!support->stable) {
+        // Every nonterminal screening pass retires at least one distinct
+        // entering detector. Retired members never participate again.
+        require(support->rounds<=configs[i]["detectors"].size(),"RTC support: exhausted native detector roster");
+        const auto name="support-screening-"+std::to_string(support->rounds+1);
+        const auto provisional=output_layout.network(i).root/name;
+        citlali::cli::NativeRtcOutputLayout screening(provisional,{},true,false,terminal);
+        citlali::cli::detail::PointCalNetwork scratch;
+        scratch.root=provisional;scratch.input_path=inputs[i];scratch.input_sha=input_digests[i];
+        codes[i]=execute_successor_network(inputs[i],provisional,citlali::cli::RtcInvocation::development_default,
+            {},terminal,ptc,&common,&screening.network(0),nullptr,input_digests[i],&configs[i],&scratch,team,&*support);
+        if(codes[i]!=0 || !support->frozen) {
+          codes[i]=1;seconds[i]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();return;
+        }
+      }
+      support->final_run=true;
+    }
     codes[i]=execute_successor_network(inputs[i],output_layout.network(i).root,
         citlali::cli::RtcInvocation::development_default,{},terminal,ptc,&common,
         &output_layout.network(i),ptc_config?&ptc_setups[i]:nullptr,input_digests[i],&configs[i],
-        point_cal?&point_cal->producer_networks().at(ids[i]):nullptr,team);
+        point_cal?&point_cal->producer_networks().at(ids[i]):nullptr,team,support?&*support:nullptr);
     seconds[i]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
   };
   citlali::utils::ParallelWorkReport work_report;
@@ -1775,6 +1927,49 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     }
     record["networks"].push_back(n);
     if(codes[i]==1 || codes[i]<0)exit=1;else if(codes[i]==2 && !exit)exit=2;
+  }
+  const bool assess_support=std::any_of(configs.begin(),configs.end(),
+      [](const YAML::Node &n){return bool(n["window_support"]);});
+  // Preserve the original network failure and its receipt. An incomplete
+  // roster cannot produce a scientific continue/stop decision.
+  if (assess_support && exit==0) {
+    MapFileLedger receipts;
+    YAML::Node report;
+    report["schema"]="point-science-acquisition-band-support/v1";
+    report["policy"]=std::string(point_window_support_policy);
+    report["observation"]=scope.observation;report["subobservation"]=scope.subobservation;report["scan"]=scope.scan;
+    report["effective_config_sha256"]=cfg["effective_config"]["sha256"];
+    for (const auto &name:weighted_arrays) report["bands"][name]["networks"]=YAML::Node(YAML::NodeType::Sequence);
+    std::vector<AcquisitionSupportNetwork> populations;
+    for (std::size_t i=0;i<ids.size();++i) {
+      const auto &root=output_layout.network(i).root;
+      const auto expected_sha=point_cal ? point_cal->producer_networks().at(ids[i]).learning["window_support_sha256"].as<std::string>()
+          : map_selected_fields(root/"learning-receipt.yaml","",{"window_support_sha256"})["window_support_sha256"].as<std::string>();
+      const auto [digest,receipt]=receipts.read_yaml(root/"window-support.yaml",expected_sha);
+      require(configs[i]["window_support"] && configs[i]["window_support"].as<std::string>()==point_window_support_policy,
+              "RTC support observation has a mixed or unknown policy");
+      const auto n=citlali::cli::detail::acquisition_support_network(receipt,configs[i],input_digests[i],ids[i]);
+      populations.push_back(n);
+      YAML::Node row;row["network"]=n.network;row["receipt_sha256"]=digest;
+      citlali::cli::detail::write_support_counts(row,n.counts);
+      report["bands"][weighted_arrays.at(n.band)]["networks"].push_back(row);
+    }
+    const auto bands=acquisition_support_decisions(populations);
+    for (std::size_t i=0;i<bands.size();++i) {
+      auto row=report["bands"][weighted_arrays[i]];
+      citlali::cli::detail::write_support_counts(row,bands[i].counts);
+      const auto decision=bands[i].decision;
+      row["decision"]=decision==BandWindowDecision::proceed ? "continue" :
+                       decision==BandWindowDecision::unavailable ? "unavailable" : "stop";
+      if (decision!=BandWindowDecision::proceed) exit=2;
+    }
+    receipts.verify();
+    std::string digest;
+    const auto path=output_layout.root()/"acquisition-window-support.yaml";
+    write_yaml(path,report,&digest);
+    record["acquisition_window_support"]["path"]=path.string();
+    record["acquisition_window_support"]["sha256"]=digest;
+    if (exit) std::cerr<<"RTC band window support stopped the observation; inspect "<<path<<'\n';
   }
   record["wall_seconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
   record["exit_code"]=exit;

@@ -1,4 +1,5 @@
 #include "../src/citlali/cli/point_weighted_bindings.h"
+#include "../src/citlali/cli/point_band_support.h"
 #include "../src/citlali/cli/point_observation_pass.h"
 #include "../src/citlali/cli/point_cal_handoff.h"
 #include "../src/citlali/cli/map_file_ledger.h"
@@ -231,6 +232,11 @@ TEST(PointWeightedBindings, ProcessingAllowsAuthenticatedExistingGenerationAndUn
     x.processing["generation"]="sha256:"+b;x.processing["generation_kind"]="verified-existing-processing-generation";
     YAML::Node empty;empty["scan"]=2;x.processing["scans"].push_back(empty);
     EXPECT_EQ(x.validate().size(),3);
+    x.processing["scans"]=YAML::Load("[{scan: 0, science_slots: [0,12], support_window_slots: []}]");
+    EXPECT_THROW(x.validate(),std::invalid_argument);
+    EXPECT_TRUE(validate_point_processing_binding(x.producer,x.input,x.processing,a,a,40,true).empty());
+    x.processing["scans"]=YAML::Load("[]");
+    EXPECT_THROW(validate_point_processing_binding(x.producer,x.input,x.processing,a,a,40,true),std::invalid_argument);
 }
 
 TEST(PointWeightedBindings, ProcessingRejectsDuplicateOverlappingOrReorderedNativeIntervals) {
@@ -309,4 +315,72 @@ TEST(PointWeightedBindings, ActualNativeSeedSwitchExpiresAndSignedParentsAreFres
     y=parent;m=ordinary;
     apply_point_recovery("REF",0,y,m,mask,addition,mask);
     EXPECT_TRUE(y==parent);EXPECT_TRUE(m==ordinary);
+}
+
+TEST(PointBandSupport, AggregatesByPhysicalWindowAcrossUnequalNetworkFragments) {
+    using namespace citlali::cli::detail;
+    PointBandSupportNetwork one{1,{10,11},{12},"rtc1",{{9,{0,12}}},100.,.004};
+    PointBandSupportNetwork two{2,{20,21,22},{},"rtc2",one.scans,100.,.004};
+    auto segments=YAML::Load(R"(
+- {network: 1, scan: 9, window_support: {common_first: 0, common_past_last: 12, entered_channels: [10,11], excluded: []}}
+- {network: 2, scan: 9, window_support: {common_first: 0, common_past_last: 4, entered_channels: [20,21,22], excluded: []}}
+- {network: 2, scan: 9, window_support: {common_first: 6, common_past_last: 12, entered_channels: [20,21,22], excluded: [{channel: 20}]}}
+)");
+    const auto r=point_band_support({one,two},segments);
+    ASSERT_EQ(r["windows"].size(),3u);
+    const auto w=r["windows"];EXPECT_EQ(w[0]["status"].as<std::string>(),"pass");
+    EXPECT_EQ(w[1]["common_first"].as<int>(),4);EXPECT_EQ(w[1]["excluded"].as<int>(),1);
+    EXPECT_EQ(w[1]["networks"][1]["scope"].as<std::string>(),"outside-native-estimator-segments");
+    EXPECT_EQ(w[2]["excluded"].as<int>(),2);EXPECT_EQ(w[2]["entering"].as<int>(),6);
+    EXPECT_EQ(r["status"].as<std::string>(),"stop-loss-fraction");
+    auto missing=point_band_support({one,two},YAML::Load(R"([{
+        network: 1, scan: 9, window_support: {common_first: 0, common_past_last: 12, entered_channels: [10,11], excluded: []}}])"));
+    EXPECT_EQ(missing["windows"][0]["networks"][1]["scope"].as<std::string>(),"whole-requested-scan-unmapped");
+    EXPECT_EQ(missing["windows"][0]["excluded"].as<int>(),4);
+    EXPECT_EQ(missing["status"].as<std::string>(),"stop-loss-fraction");
+    two.grid_epoch=101.;
+    EXPECT_THROW(point_band_support({one,two},segments),std::runtime_error);
+}
+
+TEST(PointBandSupport, StrictThresholdAndUnclassifiedFaultsAreIndependent) {
+    using namespace citlali::cli::detail;
+    PointBandSupportNetwork n{0,{},{}, "rtc",{{0,{0,1}}},100.,.004};
+    YAML::Node s;
+    s["network"]=0;s["scan"]=0;
+    auto support=s["window_support"];support["common_first"]=0;support["common_past_last"]=1;
+    for (int ch=0;ch<100;++ch) {
+        n.entered.push_back(ch);
+        if(ch<33) {YAML::Node loss;loss["channel"]=ch;support["excluded"].push_back(loss);}
+    }
+    support["entered_channels"]=n.entered;
+    YAML::Node segments;segments.push_back(s);
+    EXPECT_EQ(point_band_support({n},segments)["status"].as<std::string>(),"pass");
+    segments[0]["window_support"]["unclassified_failures"].push_back("numerical failure");
+    EXPECT_EQ(point_band_support({n},segments)["status"].as<std::string>(),"stop-unclassified-failure");
+    using namespace citlali::pipeline;
+    EXPECT_TRUE(point_cal_support_shortage({cal_rtc_unavailable,cal_direct_replacement_or_exclusion},{0,0}));
+    EXPECT_FALSE(point_cal_support_shortage({cal_invalid_factor|cal_rtc_unavailable,cal_invalid_factor},{0,0}));
+    EXPECT_FALSE(point_cal_support_shortage({cal_available,cal_rtc_unavailable},{0,0}));
+    EXPECT_THROW(point_cal_support_shortage({cal_numeric_failure},{0}),std::runtime_error);
+    n.entered.clear();
+    EXPECT_EQ(point_band_support({n},YAML::Node(YAML::NodeType::Sequence))["status"].as<std::string>(),
+              "unavailable-no-entering-detectors");
+}
+
+TEST(PointBandSupport, AcquisitionAndSegmentShareExactPerBandThreshold) {
+    using namespace citlali::pipeline;
+    using D=BandWindowDecision;
+    using S=AcquisitionDetectorState;
+    const auto n=acquisition_network_population(1,0,
+        {{37,"network1:37",S::support_excluded},{4,"network1:4",S::prior_ineligible},
+         {38,"network1:38",S::retained}});
+    EXPECT_EQ(n.counts.entering,2u);EXPECT_EQ(n.counts.excluded,1u);
+    const auto result=acquisition_support_decisions({n,{0,0,{98,32}},{8,1,{3,1}},{11,2,{0,0}}});
+    EXPECT_EQ(result[0].decision,D::proceed);EXPECT_EQ(result[0].counts.entering,100u);
+    EXPECT_EQ(result[0].counts.excluded,33u);EXPECT_EQ(result[1].decision,D::stop_fraction);
+    EXPECT_EQ(result[2].decision,D::unavailable);
+    EXPECT_THROW(acquisition_support_decisions({n,n}),std::invalid_argument);
+    EXPECT_THROW(acquisition_support_decisions({{8,0,{3,1}}}),std::invalid_argument);
+    EXPECT_THROW(acquisition_network_population(1,0,{{37,"same",S::retained},{38,"same",S::retained}}),
+                 std::invalid_argument);
 }

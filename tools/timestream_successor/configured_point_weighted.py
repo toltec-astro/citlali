@@ -207,6 +207,8 @@ def execute(
     record["feedback"] = trajectory
     contexts, models = {}, {}
     products = None
+    rtc = getattr(request, "effective_config", {}).get("successor", {}).get("rtc", {})
+    support = "window_support" in rtc
     for cycle in range(budget + 1):
         if not memory_handoff and bind(health) != frozen_health:
             raise ValueError("frozen optical health changed during feedback")
@@ -221,16 +223,24 @@ def execute(
             native_request,
             dict(base, stage="cycle", health=request_health, cycle_index=cycle, models=models),
         )
-        record["stages"].append(
-            native_call(
-                native,
-                native_request,
-                stage_dir,
-                terminal="map",
-                workers=request.workers,
-                verbose=request.verbose,
+        try:
+            record["stages"].append(
+                native_call(
+                    native,
+                    native_request,
+                    stage_dir,
+                    terminal="map",
+                    workers=request.workers,
+                    verbose=request.verbose,
+                )
             )
-        )
+        except Exception:
+            if support:
+                record["failed_cycle_window_support"] = {
+                    array: bind(path) for array in ARRAYS
+                    if (path := stage_dir / f"window-support-{array}.yaml").is_file()
+                }
+            raise
         products = stage_dir / "products"
         result = yaml.safe_load((products / "cycle.yaml").read_text())
         if science and result.get("schema") != "citlali-weighted-science-cycle-v1":
@@ -269,6 +279,12 @@ def execute(
                 k: bundle[k]
                 for k in ("contributing_detectors", "contributing_samples", "product_identity")
             }
+            if support:
+                from configured_window_support import bind_cycle_support
+
+                entry["arrays"][array]["window_support"] = bind_cycle_support(
+                    stage_dir, bundle, array, bind
+                )
         trajectory["cycles"].append(entry)
         trajectory["applied_feedback_applications"] = cycle
         print(

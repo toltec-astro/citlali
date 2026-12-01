@@ -19,6 +19,7 @@ struct PreparedProcessingScans {
   Eigen::MatrixXI indices;
   double rate;
   int inner_context, outer_context;
+  bool report_window_support=false;
   std::string generation, configuration;
   // Native clocks are kept by network; the common grid is only the accepted
   // processing-slot relation, never a replacement for native physical runs.
@@ -81,6 +82,9 @@ PreparedProcessingScans prepare_processing_scans(const YAML::Node &cfg,
   require(request["timing_inputs"].size()==expected.size(),"incomplete processing timing population");
   performance.mark("processing_generation_inputs_bound");
   PreparedProcessingScans prepared;
+  const auto successor=effective["successor"];
+  if (successor && successor["rtc"] && successor["rtc"]["window_support"])
+    prepared.report_window_support=successor["rtc"]["window_support"].as<std::string>()=="per-band-33-percent-v1";
   const auto runtime=load_runtime_config(checked_file(cfg["effective_config"]));
   std::vector<Eigen::VectorXd> times;std::set<int> seen;double rate=-1;
   for (const auto &entry:request["timing_inputs"]) {
@@ -192,6 +196,25 @@ RecoveredProcessingScans recover_processing_scans(const YAML::Node &cfg,
     YAML::Node s;s["scan"]=scan.scan;s["science_slots"]=range(scan.science_slots);s["context_slots"]=range(scan.context_slots);
     s["unmapped_science_slots"]=scan.unmapped_science_slots;
     for(auto r:scan.science_native)s["science_native"].push_back(range(r));
+    if (prepared.report_window_support) {
+      // The existing scan-to-network association owns this join. These
+      // common slots identify support decisions only, never sample pointing.
+      s["support_window_slots"]=YAML::Node(YAML::NodeType::Sequence);
+      auto slot=scan.science_slots.first;
+      for (const auto &native:scan.science_native) {
+        while (slot<scan.science_slots.past_last && !associations[slot].mapped()) ++slot;
+        require(slot<scan.science_slots.past_last && associations[slot].native_row==native.first,
+                "PTC support span first native occurrence mismatch");
+        const auto first=slot;
+        for (auto row=native.first; row<native.past_last; ++row) {
+          while (slot<scan.science_slots.past_last && !associations[slot].mapped()) ++slot;
+          require(slot<scan.science_slots.past_last && associations[slot].native_row==row,
+                  "PTC support span native occurrence mismatch");
+          ++slot;
+        }
+        s["support_window_slots"].push_back(std::vector<std::int64_t>{first,slot});
+      }
+    }
     for(auto r:scan.context_native)s["context_native"].push_back(range(r));
     out.receipt["scans"].push_back(s);
   }

@@ -375,6 +375,7 @@ def _run_observation(
             f"all three arrays, {request.workers} workers",
             flush=True,
         )
+        support = "window_support" in request.effective_config["successor"]["rtc"]
         cal_session = None
         if request.weighted and not request.weight_comparison and not request.retain_intermediates:
             cal_session = lifetime.enter_context(PointObservationSession(work, start_at_cal=True))
@@ -391,6 +392,23 @@ def _run_observation(
                     **({"session": cal_session} if cal_session is not None else {}),
                 )
             )
+        except Exception:
+            # Keep the original native failure. A partial cohort has no band fraction.
+            if support:
+                from configured_window_support import acquisition_report, bind_native_acquisition
+
+                path = reduction / "window-support.json"
+                try:
+                    products = work / "upstream/products"
+                    audited = acquisition_report(prepared, products)
+                    native_decision = products / "acquisition-window-support.yaml"
+                    if native_decision.is_file():
+                        bind_native_acquisition(audited, native_decision, bind)
+                    write_json(path, audited)
+                    record["window_support"] = bind(path)
+                except Exception as diagnostic_error:
+                    record["window_support_evidence_error"] = str(diagnostic_error)
+            raise
         finally:
             if drop_enabled:
                 from configured_point_drops import collect, console_summary
@@ -402,6 +420,15 @@ def _run_observation(
                 write_json(path, summary)
                 record["detector_drops"] = bind(path)
                 print(console_summary(summary, path), flush=True)
+        if support:
+            from configured_window_support import acquisition_report, bind_native_acquisition, require_acquisition
+
+            support_report = acquisition_report(prepared, work / "upstream/products")
+            bind_native_acquisition(support_report, work / "upstream/products/acquisition-window-support.yaml", bind)
+            support_path = reduction / "window-support.json"
+            write_json(support_path, support_report)
+            record["window_support"] = bind(support_path)
+            require_acquisition(support_report)
         if drop_enabled and summary["evaluation_state"] != "complete":
             raise RuntimeError("required detector-drop evaluation/application is incomplete")
         # Native setup is the single authority for CPU availability. Array

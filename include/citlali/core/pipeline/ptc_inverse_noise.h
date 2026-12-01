@@ -17,6 +17,9 @@ enum class PointWeighting { inverse_noise, equal_control };
 // claim that the resulting map normalization is statistical precision.
 inline constexpr std::string_view ptc_inverse_noise_policy =
     "owner-ptc-empirical-inverse-noise-2026-10-29-v1";
+enum class PointWindowSupport { historical, per_band_33_percent_v1 };
+inline constexpr std::string_view point_window_support_policy = "per-band-33-percent-v1";
+
 struct PtcDetectorNoiseEvidence {
     PointWeighting weighting=PointWeighting::inverse_noise;
     std::size_t eligible_count=0, source_free_count=0, reference_count=0,
@@ -26,6 +29,10 @@ struct PtcDetectorNoiseEvidence {
     std::optional<double> reference_offset, reference_slope, reference_variance,
         remaining_variance, cleaning_coefficient, map_coefficient;
     std::string reference_reason, remaining_reason;
+    // Nonempty only for a positively established shortage in this segment.
+    // Retain counts from the decision that removed this column.
+    std::string window_exclusion;
+    std::size_t application_opportunities=0;
 };
 struct PtcInverseNoiseResult {
     // Full input axes, physical mJy/nominal-beam. Excluded storage is zero and
@@ -53,7 +60,8 @@ struct PtcInverseNoiseResult {
 // 1/max(v_ref,v_remaining). Unsupported estimates remain unavailable.
 PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
     const PtcMask &eligible,const PtcMask &source_free,PtcSolverRequest,
-    std::string scope="", PointWeighting weighting=PointWeighting::inverse_noise);
+    std::string scope="", PointWeighting weighting=PointWeighting::inverse_noise,
+    PointWindowSupport window_support=PointWindowSupport::historical);
 
 struct PtcInverseNoiseFruitResult {
     PtcInverseNoiseResult noise;
@@ -65,5 +73,6 @@ struct PtcInverseNoiseFruitResult {
 // cleaned product cannot substitute for that parent.
 PtcInverseNoiseFruitResult inverse_noise_fruit(
     std::shared_ptr<const FruitResidual>,const PtcMask &source_free,
-    PtcSolverRequest,std::string scope="", PointWeighting weighting=PointWeighting::inverse_noise);
+    PtcSolverRequest,std::string scope="", PointWeighting weighting=PointWeighting::inverse_noise,
+    PointWindowSupport window_support=PointWindowSupport::historical);
 } // namespace citlali::pipeline
