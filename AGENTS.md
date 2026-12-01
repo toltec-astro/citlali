@@ -184,6 +184,8 @@ package index, but contract work does not silently edit the application tree.
 
 ## Working Protocol
 
+- Use the [incremental builder](spack/README.md#incremental-development-builds)
+  by default for all development modes, including Unity qualification retries.
 - Use `$HOME/tolteca/bin/python` for Python.
 - Owner-run local build command (Codex must not execute):
 

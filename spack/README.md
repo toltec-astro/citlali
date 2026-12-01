@@ -196,7 +196,21 @@ source commit changes without changing the concrete dependency graph. Spack's
 incremental development stage can otherwise reuse an executable carrying the
 previous source revision; the installed-artifact gate rejects that mismatch.
 
-Use the persistent native build tree instead:
+## Incremental development builds
+
+Use the incremental builder by default throughout development, including
+qualification retries on Unity. Keep the source checkout and CMake build tree
+at stable paths across revisions. Reuse compiled objects when the compiler,
+concrete Spack dependencies and build options are compatible. Start a fresh
+tree when that environment changes or a gate calls for a clean build.
+
+On Unity, lock the shared workspace while updating the checkout, building and
+copying the CLI and test binaries into the run directory. Verify the CLI
+revision and Spack DAG there, then run the applicable tests on those copies.
+For build timing, record whether the tree was cold or reused, the compile and
+link time, and what recompiled. Record test time separately.
+
+Initialize the local development tree once.
 
 ```console
 $HOME/tolteca/bin/python tools/build/run_spack_citlali_dev.py all --fresh

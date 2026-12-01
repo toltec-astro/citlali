@@ -1,3 +1,10 @@
+## Incremental development builds — 2026-12-01
+
+Grant selected the incremental builder as the development baseline across modes.
+Apply it to the next POINT/SCIENCE qualification round. The submitted 137554
+trial (`run-085d9c1d51496ad0`) uses a fresh build tree.
+[Build workflow](../spack/README.md#incremental-development-builds)
+
 ## BEAM 122 Hz commissioning timing and planned cadence test — 2026-11-30
 
 Grant retained a +16.384 ms telescope lookup on each network's native time for
