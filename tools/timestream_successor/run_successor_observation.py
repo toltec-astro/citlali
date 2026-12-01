@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 import subprocess
 import time
-import psutil
 import yaml
 from ptc_spod import digest
 from point_timing import emit
 
 
 def run(binary,input_path,output,workers,terminal='ptc',ptc=None):
+    import psutil
+
     output.mkdir(parents=True,exist_ok=False)
     env=dict(os.environ,OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1',
              VECLIB_MAXIMUM_THREADS='1',BLIS_NUM_THREADS='1',OMP_DYNAMIC='FALSE')

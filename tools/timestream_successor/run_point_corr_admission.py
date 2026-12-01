@@ -4,8 +4,7 @@ from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 from types import SimpleNamespace
 import numpy as np
-import psutil,scipy,astropy
-from threadpoolctl import threadpool_info
+import scipy,astropy
 from point_frozen_shoulder import ancestors,CD,ARRAYS,saved_context
 from point_fruit_trajectory import bound,verified,manifest,verify_manifest,FixedMeasurements
 from point_fruit_diagnostics import patch_map,load
@@ -32,6 +31,9 @@ def fixed_from(ctx):
 
 
 def prepare(out,binary):
+ import psutil
+ from threadpoolctl import threadpool_info
+
  start=time.perf_counter();revision=source();require(not out.exists(),'fresh destination required')
  require(all(os.environ.get(n)=='1' for n in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','VECLIB_MAXIMUM_THREADS')),'explicit one-thread libraries required')
  version=subprocess.check_output([str(binary),'--version'],text=True);require(revision[:9] in version,'build/source mismatch')
