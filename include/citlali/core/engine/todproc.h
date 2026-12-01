@@ -1532,10 +1532,10 @@ void TimeOrderedDataProc<EngineType>::make_index_file(std::string filepath) {
     node["provenance/cxx_standard"].push_back(citlali::build::cxx_standard);
     node["provenance/dag_hash"].push_back(
         std::string{citlali::build::dag_hash});
-    node["provenance/profile"].push_back(
-        citlali::deployment::spack_profile());
+    node["provenance/preset"].push_back(
+        citlali::deployment::preset());
     node["provenance/lock_sha256"].push_back(
-        citlali::deployment::spack_lock_sha256());
+        citlali::deployment::lock_sha256());
 
     // call make_index_file recursively if current object is directory
     for (const auto & entry : sorted_by_name) {

@@ -89,7 +89,7 @@ auto parse_args(int argc, char *argv[]) {
             "source={} ({}) compiler={} c++{}\n"
             "spec={}\n"
             "dag={}\n"
-            "profile={}\n"
+            "preset={}\n"
             "lock={}\n",
             citlali::build::git_revision,
             citlali::build::git_state,
@@ -97,8 +97,8 @@ auto parse_args(int argc, char *argv[]) {
             citlali::build::cxx_standard,
             citlali::build::package_spec,
             citlali::build::dag_hash,
-            citlali::deployment::spack_profile(),
-            citlali::deployment::spack_lock_sha256());
+            citlali::deployment::preset(),
+            citlali::deployment::lock_sha256());
         fmt::print(
             "kidscpp-source={} ({}) dag={}\n"
             "tula-source={} ({}) dag={}\n",

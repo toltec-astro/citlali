@@ -31,8 +31,8 @@ if(TARGET citlali_cli)
         citlali::cli.version
         PROPERTIES
             ENVIRONMENT
-                "TOLTECA_SPACK_PROFILE=test-profile;TOLTECA_SPACK_LOCK_SHA256=test-lock"
-            PASS_REGULAR_EXPRESSION "profile=test-profile"
+                "TOLTECA_CPP_PRESET=test-preset;TOLTECA_CPP_LOCK_SHA256=test-lock"
+            PASS_REGULAR_EXPRESSION "preset=test-preset"
     )
     add_test(NAME citlali::cli.dump_config COMMAND citlali_cli --dump_config)
     set_tests_properties(
