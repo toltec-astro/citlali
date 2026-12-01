@@ -352,6 +352,11 @@ TEST(PointSourceFrame, SavedCalRejectsChangedFrameOrFabricatedCenter) {
     tampered = YAML::Clone(horizontal);
     tampered["AST_frame"] = "J2000-radec-gnomonic-tangent";
     EXPECT_THROW(require_cal_ast_frame(tampered, std::nullopt), std::exception);
+    tampered = YAML::Clone(horizontal);
+    tampered["AST_role"] = "foreign coordinate role";
+    EXPECT_THROW(require_cal_ast_frame(tampered, std::nullopt), std::exception);
+    tampered.remove("AST_role");
+    EXPECT_THROW(require_cal_ast_frame(tampered, std::nullopt), std::exception);
 
     YAML::Node fixed;
     write_cal_ast_frame(fixed, center);

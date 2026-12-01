@@ -214,7 +214,6 @@ ConnectedCal execute_connected_cal(const CalRtcSource &source,const YAML::Node &
         record["quality_min_tau225"]=evidence->opacity_quality().minimum;
         record["quality_max_tau225"]=evidence->opacity_quality().maximum;
     }
-    record["AST_role"]=std::string(ast->role);
     citlali::cli::detail::write_cal_ast_frame(record,ast->fk5_center());
     record["AST_telescope"]=ast->telescope_identity();record["AST_pointing_offset"]=ast->offset_identity();
     for(const auto time:offsets->support_times_unix_sec())

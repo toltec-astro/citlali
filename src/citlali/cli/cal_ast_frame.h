@@ -37,6 +37,7 @@ inline std::optional<CalSkyCenter> cal_sky_center(const Eigen::VectorXd &ra, con
 
 inline void write_cal_ast_frame(YAML::Node &record, const std::optional<CalSkyCenter> &center) {
     using pipeline::AstRtcCoordinates;
+    record["AST_role"] = std::string(AstRtcCoordinates::role);
     record["AST_coordinate_unit"] = "degree";
     if (center) {
         record["AST_method"] = std::string(AstRtcCoordinates::method);
@@ -55,9 +56,9 @@ inline void write_cal_ast_frame(YAML::Node &record, const std::optional<CalSkyCe
 inline void require_cal_ast_frame(const YAML::Node &record, const std::optional<CalSkyCenter> &center) {
     YAML::Node expected;
     write_cal_ast_frame(expected, center);
-    for (const auto *key : {"AST_method", "AST_frame", "AST_coordinate_unit"})
+    for (const auto *key : {"AST_role", "AST_method", "AST_frame", "AST_coordinate_unit"})
         if (record[key].as<std::string>("") != expected[key].as<std::string>())
-            throw std::invalid_argument("MAP AST frame, method or unit differs from CAL");
+            throw std::invalid_argument("MAP AST role, frame, method or unit differs from CAL");
     if (center) {
         if (record["AST_center_status"] || record["AST_center_ra_rad"].as<double>() != center->ra_rad ||
             record["AST_center_dec_rad"].as<double>() != center->dec_rad)
