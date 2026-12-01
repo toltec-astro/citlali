@@ -21,7 +21,8 @@ struct WeightedNativePointing {
 inline WeightedNativePointing weighted_point_native_schedule(
         const std::vector<double>& native_times, std::size_t first, std::size_t factor,
         std::size_t count, const pipeline::RawTelescopeTrajectory& trajectory,
-        const pipeline::NativePointingOffsetModel& offsets, double ra, double dec,
+        const pipeline::NativePointingOffsetModel& offsets,
+        const std::optional<pipeline::AstRtcFk5Center>& sky_center,
         std::vector<double>& assigned_times, bool science = false) {
     if (!count || !factor || first >= native_times.size() ||
         count - 1 > (native_times.size() - 1 - first) / factor)
@@ -30,12 +31,22 @@ inline WeightedNativePointing weighted_point_native_schedule(
     Eigen::VectorXd times(count);
     for (std::size_t slot = 0; slot < count; ++slot)
         times[slot] = assigned_times[slot] = native_times[first + slot * factor];
-    WeightedNativePointing result{pipeline::evaluate_ast_rtc_schedule(
-        trajectory, offsets, ra, dec, times, pipeline::AstRtcMapFrame::delta_source_altaz), {}};
+    if (science && !sky_center)
+        throw std::invalid_argument("celestial SCIENCE map requires a fixed sky center");
+    WeightedNativePointing result{pipeline::evaluate_ast_source_offset_schedule(trajectory, offsets, times), {}};
     if (science)
         result.celestial = pipeline::evaluate_ast_rtc_schedule(
-            trajectory, offsets, ra, dec, times, pipeline::AstRtcMapFrame::fk5_tan);
+            trajectory, offsets, sky_center->ra_rad, sky_center->dec_rad, times, pipeline::AstRtcMapFrame::fk5_tan);
     return result;
+}
+
+inline WeightedNativePointing weighted_point_native_schedule(
+        const std::vector<double>& native_times, std::size_t first, std::size_t factor,
+        std::size_t count, const pipeline::RawTelescopeTrajectory& trajectory,
+        const pipeline::NativePointingOffsetModel& offsets, double ra, double dec,
+        std::vector<double>& assigned_times, bool science = false) {
+    return weighted_point_native_schedule(native_times, first, factor, count, trajectory, offsets,
+                                          pipeline::AstRtcFk5Center{ra, dec}, assigned_times, science);
 }
 
 // The publication binds a physical network and its segment-local rows to

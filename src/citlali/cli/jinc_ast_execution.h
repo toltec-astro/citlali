@@ -20,11 +20,12 @@ int execute_jinc_ast(const fs::path &input,const fs::path &output){
   ++selected_networks;auto n=load_saved_map_network(nr,ledger,altaz);require(n.obsnum==obs&&n.array==ai,"JINC AST wrong array");
   require(seen_networks.insert(n.network).second,"AST duplicate network");
   if(altaz)require(citlali::cli::detail::oof_network_scope(n.input,obs,0,1,n.network) && n.observation_identity=="obs:"+std::to_string(obs)+"_0_1","AST requires exact OOF scan1 scope");
-  if(!altaz)require(n.observation.ra0*180/M_PI==header["CRVAL1"].as<double>()||std::abs(n.observation.ra0*180/M_PI-header["CRVAL1"].as<double>())<1e-10,"JINC AST reference differs");
+  const auto &center=n.observation.sky_center.value();
+  if(!altaz)require(center.ra_rad*180/M_PI==header["CRVAL1"].as<double>()||std::abs(center.ra_rad*180/M_PI-header["CRVAL1"].as<double>())<1e-10,"JINC AST reference differs");
   const double cadence=n.learn["cadence_interval_seconds"].as<double>(),frequency=1/(cadence*n.factor);require(std::isfinite(frequency)&&frequency>0,"JINC processed cadence unavailable");
   for(std::size_t si=0;si<n.ptc["segments"].size();++si){const auto old=load_map_segment(n,si,ledger,altaz);const auto s=n.ptc["segments"][si];const auto nt=s["scheduled_times"].as<std::size_t>(),no=s["output_detectors"].as<std::size_t>();const auto detectors=s["output_detector_indices"].as<std::vector<std::size_t>>();
    Eigen::VectorXd times(nt);for(std::size_t t=0;t<nt;++t)times[t]=n.native_times[n.first+old->identity().slots[t]*n.factor];
-   const auto schedule=evaluate_ast_rtc_schedule(*n.observation.trajectory,*n.observation.offsets,n.observation.ra0,n.observation.dec0,times,altaz?AstRtcMapFrame::delta_source_altaz:AstRtcMapFrame::fk5_tan);
+   const auto schedule=evaluate_ast_rtc_schedule(*n.observation.trajectory,*n.observation.offsets,center.ra_rad,center.dec_rad,times,altaz?AstRtcMapFrame::delta_source_altaz:AstRtcMapFrame::fk5_tan);
    std::vector<double> coords(nt*no*4);std::vector<std::uint16_t> causes(nt*no);
    for(std::size_t d=0;d<no;++d){const auto [gx,gy]=n.geometry[detectors[d]];const auto v=schedule.detector_tangent_deg(gx,gy);
     for(std::size_t t=0;t<nt;++t){const auto i=t*no+d;coords[4*i]=v(t,0)/dx+cx;coords[4*i+1]=v(t,1)/dy+cy;coords[4*i+2]=v(t,0);coords[4*i+3]=v(t,1);causes[i]=n.cal_causes[detectors[d]][old->identity().slots[t]];}

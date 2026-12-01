@@ -3,6 +3,7 @@
 #include <citlali/core/pipeline/timestream_cal_pipeline.h>
 #include "cal_opacity_header.h"
 #include "cal_pointing_offsets.h"
+#include "cal_ast_frame.h"
 #include "point_saved_apt.h"
 #include <citlali/core/pipeline/timestream_ptc_cal_source.h>
 
@@ -10,7 +11,7 @@ namespace {
 struct CalObservationInput {
     std::shared_ptr<const RawTelescopeTrajectory> trajectory;
     std::shared_ptr<const NativePointingOffsetModel> offsets;
-    double ra0,dec0;
+    std::optional<citlali::cli::detail::CalSkyCenter> sky_center;
     std::string offset_identity;
     citlali::cli::detail::CalOpacityHeader opacity;
 };
@@ -31,23 +32,28 @@ CalObservationInput prepare_cal_observation(const YAML::Node &cfg,const NativeOb
         require(actual==unit,"AST telescope series unit differs: "+name);
         Eigen::VectorXd values(var.getDim(0).getSize());var.getVar(values.data());return values;
     };
+    const auto effective_path=checked_file(cfg["effective_config"]);const auto effective=YAML::LoadFile(effective_path.string());
+    const bool horizontal_point=citlali::cli::detail::allows_horizontal_point_cal(
+        cfg,scope.observation,scope.subobservation,scope.scan,effective);
+    const auto sky_center=citlali::cli::detail::cal_sky_center(
+        series("Header.Source.Ra","rad"),series("Header.Source.Dec","rad"),horizontal_point);
     NativeTelescopeData data;
-    for(const auto &[source_name,key]:std::array<std::pair<std::string,std::string>,7>{{
-        {"TelTime","TelTime"},{"SourceRaAct","TelRa"},{"SourceDecAct","TelDec"},
-        {"TelAzAct","TelAzAct"},{"TelElAct","TelElAct"},{"TelElCor","TelElCor"},{"ActParAng","ActParAng"}}})
-        data[key]=series("Data.TelescopeBackend."+source_name,key=="TelTime"?"sec":"rad");
-    if(source_offset_altaz) {
+    data["TelTime"]=series("Data.TelescopeBackend.TelTime","sec");
+    for(const auto *key:{"TelAzAct","TelElAct","TelElCor"})
+        data[key]=series("Data.TelescopeBackend."+std::string(key),"rad");
+    if(sky_center) {
+        data["TelRa"]=series("Data.TelescopeBackend.SourceRaAct","rad");
+        data["TelDec"]=series("Data.TelescopeBackend.SourceDecAct","rad");
+        data["ActParAng"]=series("Data.TelescopeBackend.ActParAng","rad");
+    }
+    if(source_offset_altaz || !sky_center) {
         for(const auto *key:{"SourceAz","SourceEl","TelAzCor"})
             data[key]=series("Data.TelescopeBackend."+std::string(key),"rad");
-        // Same telescope-support unwrap as the historical input owner, before
-        // interpolation. CAL's already-published elevation is not recomputed.
+        // Apply the same telescope-support unwrap in live CAL and saved MAP,
+        // before either interpolates the source track at native network times.
         for(const auto *key:{"TelAzAct","TelElAct","TelAzCor","TelElCor","SourceAz","SourceEl"})
             engine_utils::fix_periodic_boundary(data.at(key),M_PI,1.99*M_PI,2*M_PI);
     }
-    auto center=[&](const std::string &name) {auto v=series(name,"rad");require(v.size()>0 && v.array().isFinite().all() &&
-        (v.array()==v[0]).all(),"AST bounded V2 adapter requires a fixed source center");return v[0];};
-    const double ra0=center("Header.Source.Ra"),dec0=center("Header.Source.Dec");
-    const auto effective_path=checked_file(cfg["effective_config"]);const auto effective=YAML::LoadFile(effective_path.string());
     YAML::Node selected;
     const std::string input_name=std::to_string(scope.observation)+"_"+std::to_string(scope.subobservation)+"_"+std::to_string(scope.scan);
     unsigned matches=0;
@@ -61,7 +67,8 @@ CalObservationInput prepare_cal_observation(const YAML::Node &cfg,const NativeOb
                 !profile["feedback"]["enabled"].as<bool>() && !effective["coadd"]["enabled"].as<bool>(),
                 "bracket SCIENCE requires individual M0 execution");
         const auto grid = profile["map"]["target_grid"];
-        require(grid["center_ra_rad"].as<double>() == ra0 && grid["center_dec_rad"].as<double>() == dec0,
+        require(sky_center && grid["center_ra_rad"].as<double>() == sky_center->ra_rad &&
+                grid["center_dec_rad"].as<double>() == sky_center->dec_rad,
                 "requested TAN grid center differs from the acquisition tangent center");
         const auto entries = selected["pointing_offsets"];
         require(entries.size() == 3, "bracket SCIENCE requires azimuth, elevation and MJD epochs");
@@ -80,7 +87,7 @@ CalObservationInput prepare_cal_observation(const YAML::Node &cfg,const NativeOb
             selected["pointing_offsets"],data.at("TelTime"),*saved_cal) :
         citlali::cli::detail::read_cal_pointing_offsets(
             selected["pointing_offsets"],data.at("TelTime"),common_offset_support));
-    return {std::make_shared<const RawTelescopeTrajectory>(std::move(data)),offsets,ra0,dec0,
+    return {std::make_shared<const RawTelescopeTrajectory>(std::move(data)),offsets,sky_center,
         "sha256:"+citlali::utils::sha256_file(effective_path)+":inputs:"+input_name+":astrometry",
         citlali::cli::detail::read_cal_opacity_header(tel)};
 }
@@ -128,12 +135,14 @@ ConnectedCal execute_connected_cal(const CalRtcSource &source,const YAML::Node &
     std::optional<CalObservationInput> local;
     if(!common)local=prepare_cal_observation(cfg,scope,false,common_offset_support);
     const auto &observation=common?*common:*local;
-    const auto ra0=observation.ra0,dec0=observation.dec0;
+    const auto &center=observation.sky_center;
     const auto &offsets=observation.offsets;
     const auto &opacity_header=observation.opacity;
     performance.mark("CAL_AST_start");
-    auto ast=AstRtcCoordinates::realize_v2(grid,scope,telescope_identity,
-        observation.trajectory,ra0,dec0,observation.offset_identity,offsets,std::move(geometry));
+    auto ast=center ? AstRtcCoordinates::realize_v2(grid,scope,telescope_identity,observation.trajectory,
+        center->ra_rad,center->dec_rad,observation.offset_identity,offsets,std::move(geometry))
+        : AstRtcCoordinates::realize_source_offset_altaz(grid,scope,telescope_identity,observation.trajectory,
+            observation.offset_identity,offsets,std::move(geometry));
     performance.mark("CAL_AST_complete");
     performance.array("AST_output_pointing_and_shared_elevation",ast->logical_owned_numeric_bytes(),1,grid->detectors().size()+grid->time_axes().size());
     // Owner 2026-09-18: one observation-associated reading is constant over
@@ -205,13 +214,12 @@ ConnectedCal execute_connected_cal(const CalRtcSource &source,const YAML::Node &
         record["quality_min_tau225"]=evidence->opacity_quality().minimum;
         record["quality_max_tau225"]=evidence->opacity_quality().maximum;
     }
-    record["AST_role"]=std::string(ast->role);record["AST_method"]=std::string(ast->method);
+    record["AST_role"]=std::string(ast->role);
+    citlali::cli::detail::write_cal_ast_frame(record,ast->fk5_center());
     record["AST_telescope"]=ast->telescope_identity();record["AST_pointing_offset"]=ast->offset_identity();
     for(const auto time:offsets->support_times_unix_sec())
         record["AST_pointing_offset_support_unix_sec"].push_back(time);
     record["AST_pointing_offset_epoch_conversion"]="OG-whole-Unix-seconds-v1";
-    record["AST_coordinate_unit"]="degree";record["AST_frame"]="J2000-radec-gnomonic-tangent";
-    record["AST_center_ra_rad"]=ra0;record["AST_center_dec_rad"]=dec0;
     record["AST_angle_filtering_applied"]=false;record["r_calibrated"]=false;
     record["conditional_and_total_uncertainty"]=std::string(signal->uncertainty);
     record["literal_peak_response_qualified"]=false;record["science_qualified"]=false;

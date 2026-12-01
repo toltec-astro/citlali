@@ -80,7 +80,9 @@ struct WeightedCalDomain {
     std::vector<std::vector<std::uint16_t>> cal_causes;
 };
 struct WeightedPointNetwork {
-    WeightedCalDomain saved;PtcMatrix coordinates;double center_ra=0.,center_dec=0.;
+    WeightedCalDomain saved;PtcMatrix coordinates;
+    std::optional<citlali::cli::detail::CalSkyCenter> sky_center;
+    std::string telescope_identity;
     std::vector<WeightedPointSegment> segments;std::string processing_identity;
     std::map<std::int64_t,PointSlotRange> scan_windows;
     std::vector<bool> rtc_retained, cal_shortage;
@@ -186,8 +188,9 @@ WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &led
     o.values=PtcMatrix::Zero(s.scheduled,s.detectors.size());o.eligible=PtcMask::Zero(o.values.rows(),o.values.cols());o.source_free=o.eligible;
     const auto native_pointing=citlali::cli::detail::weighted_point_native_schedule(
         s.native_times,s.first,s.factor,s.scheduled,*s.observation.trajectory,
-        *s.observation.offsets,s.observation.ra0,s.observation.dec0,o.times_unix_sec,science);
-    n.center_ra=s.observation.ra0;n.center_dec=s.observation.dec0;
+        *s.observation.offsets,s.observation.sky_center,o.times_unix_sec,science);
+    n.sky_center=s.observation.sky_center;
+    n.telescope_identity=s.cal["AST_telescope"].as<std::string>();
     n.coordinates.resize(s.scheduled,2*s.detectors.size());
     for(std::size_t d=0;d<s.detectors.size();++d) {
         const auto &record=s.cal["detectors"][d];const auto count=record["available"].as<std::size_t>();
@@ -272,8 +275,9 @@ public:
             require(seen.insert(network.saved.network).second &&
                     network.saved.observation_identity==loaded.front().first.saved.observation_identity,
                     "weighted POINT network/observation domain differs");
-            require(network.center_ra==loaded.front().first.center_ra && network.center_dec==loaded.front().first.center_dec,
-                    "configured observation celestial centers differ");
+            require(network.sky_center==loaded.front().first.sky_center &&
+                    network.telescope_identity==loaded.front().first.telescope_identity,
+                    "configured observation telescope or celestial center differs between networks");
             arrays.at(network.saved.array)=true;
         }
         require(std::all_of(arrays.begin(),arrays.end(),[](bool v){return v;}),"weighted POINT requires all three arrays");
@@ -586,7 +590,9 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 const auto x=networks[i].coordinates(t,2*d),y=networks[i].coordinates(t,2*d+1);if(std::isfinite(x)&&std::isfinite(y)){ex=std::max(ex,std::abs(x));ey=std::max(ey,std::abs(y));}
             }
         }
-        auto wcs=science ? AstRtcTanGrid::centered(networks.front().center_ra,networks.front().center_dec,pixel,ex,ey) : AstRtcTanGrid::source_offset(pixel,ex,ey);
+        const auto &center=networks.front().sky_center;
+        auto wcs=science ? AstRtcTanGrid::centered(center.value().ra_rad,center.value().dec_rad,pixel,ex,ey)
+                         : AstRtcTanGrid::source_offset(pixel,ex,ey);
         if(bracket)
             wcs=citlali::cli::detail::configured_bracket_grid(cfg["map"]["target_grid"],wcs);
         mapmaking::ForwardMapGrid grid{wcs.rows,wcs.columns,"CAL-health-independent-grid:"+config_sha+":"+weighted_arrays[array]};

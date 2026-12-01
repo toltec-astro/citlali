@@ -159,6 +159,12 @@ def native_call(
                 record["point_handoff"] = (
                     [row["point_handoff"] for row in receipt["networks"]] if code == 0 else []
                 )
+                astrometry = [
+                    {"network": row["network"], **row["CAL_astrometry"]}
+                    for row in receipt["networks"] if "CAL_astrometry" in row
+                ]
+                if astrometry:
+                    record["CAL_astrometry"] = astrometry
     write_json(dest / "stage.json", record)
     if code or error_lines:
         raise RuntimeError(f"{terminal} failed; see {log_path}\n" + "\n".join(tail))

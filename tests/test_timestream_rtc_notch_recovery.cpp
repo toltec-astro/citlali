@@ -2541,6 +2541,61 @@ TEST(ast_rtc_coordinates, exact_RTC_schedule_uses_existing_pointing_rotation_wit
   EXPECT_THROW(f.pointing(f.terminal->grid_handle(),f.telescope),std::invalid_argument);
 }
 
+TEST(ast_rtc_coordinates, horizontal_POINT_calibrates_the_same_native_slots_without_a_celestial_center) {
+  CalFixture f;
+  const auto grid = f.terminal->grid_handle();
+  const auto &support = f.telescope.at("TelTime");
+  f.telescope["TelElAct"] = support.unaryExpr([](double t) { return .81 + .001*(t - 1000.); });
+  f.telescope["TelElCor"].setConstant(.01);
+  f.telescope["TelAzAct"] = support.unaryExpr([](double t) { return .4 + .0001*(t - 1000.); });
+  f.ast = f.pointing(grid, f.telescope);
+  ASSERT_EQ(f.ast->map_frame(), AstRtcMapFrame::fk5_tan);
+  ASSERT_TRUE(f.ast->fk5_center());
+  EXPECT_DOUBLE_EQ(f.ast->fk5_center()->ra_rad, 0.);
+  EXPECT_DOUBLE_EQ(f.ast->fk5_center()->dec_rad, 0.);
+  const auto reference = CalAppliedSignal::apply(f.plan(), f.source(), f.terminal->val_snapshot_handle());
+
+  // The calibrated data and causes depend on the same native elevation and
+  // valid detector geometry. Pointing now uses only the measured AltAz track.
+  f.telescope.erase("TelRa");
+  f.telescope.erase("TelDec");
+  f.telescope.erase("ActParAng");
+  f.telescope["SourceAz"] = Eigen::VectorXd::Constant(support.size(), .4);
+  f.telescope["SourceEl"] = f.telescope.at("TelElAct");
+  f.telescope["TelAzCor"] = Eigen::VectorXd::Zero(support.size());
+  auto horizontal = [&]() {
+    return AstRtcCoordinates::realize_source_offset_altaz(
+        grid, f.trial.parent->scope(), "controlled-constant-motion",
+        std::make_shared<const RawTelescopeTrajectory>(f.telescope),
+        "controlled-offset-model", f.offsets, f.geometry);
+  };
+  f.ast = horizontal();
+  ASSERT_EQ(f.ast->map_frame(), AstRtcMapFrame::delta_source_altaz);
+  EXPECT_FALSE(f.ast->fk5_center());
+  ASSERT_EQ(f.ast->grid_handle(), grid);
+  const auto actual = CalAppliedSignal::apply(f.plan(), f.source(), f.terminal->val_snapshot_handle());
+  ASSERT_GT(actual->available_count(), 0u);
+  for (std::size_t detector = 0; detector < grid->detectors().size(); ++detector) {
+    for (std::size_t slot = 0; slot < grid->detectors()[detector].scheduled_count; ++slot) {
+      EXPECT_EQ(actual->causes(detector, slot), reference->causes(detector, slot));
+      EXPECT_EQ(actual->value(detector, slot), reference->value(detector, slot));
+    }
+  }
+  constexpr double degrees = 180. / std::numbers::pi;
+  for (std::size_t slot : {100u, 300u, 600u}) {
+    const double seconds = grid->times(0).at(slot) - 1000.;
+    const double corrected_el = .8 + .001*seconds;
+    const auto direction = f.ast->at(0, slot);
+    ASSERT_TRUE(direction);
+    // CalFixture's detector has a +1 arcsec focal-plane x offset.
+    EXPECT_NEAR(direction->telescope_elevation_deg, corrected_el*degrees, 1e-10);
+    EXPECT_NEAR(direction->tangent_lon_deg, std::cos(corrected_el)*(.0001*seconds*degrees + 1./3600.), 1e-10);
+    EXPECT_NEAR(direction->tangent_lat_deg, -.01*degrees + std::sin(corrected_el)/3600., 1e-10);
+  }
+  f.telescope.erase("SourceEl");
+  EXPECT_THROW(horizontal(), std::invalid_argument);
+}
+
 namespace {
 ProcessingScanNativeProjection ptc_segments(const CalFixture &f) {
     ProcessingScanNativeProjection out;

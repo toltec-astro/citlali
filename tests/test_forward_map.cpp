@@ -262,6 +262,110 @@ TEST(ForwardMap, SourceOffsetZeroAndDetectorRotationSign) {
 }
 
 #include "../src/citlali/cli/point_native_schedule.h"
+#include "../src/citlali/cli/cal_ast_frame.h"
+
+TEST(PointSourceFrame, VaryingNeptune137574HeaderCannotSupplyACelestialCenter) {
+    using citlali::cli::detail::cal_sky_center;
+    // Both the original and the telescope file bound by the failed POINT run.
+    Eigen::VectorXd ra(2), dec(2);
+    ra << 0.035627136924286845, 0.035627137020075826;
+    dec.setConstant(-0.00941079670284913);
+    EXPECT_FALSE(cal_sky_center(ra, dec, true));
+    EXPECT_THROW(cal_sky_center(ra, dec, false), std::invalid_argument);
+
+    // An exactly fixed header remains an authoritative celestial center.
+    ra[1] = ra[0];
+    for (const bool horizontal_point : {false, true}) {
+        const auto fixed = cal_sky_center(ra, dec, horizontal_point);
+        ASSERT_TRUE(fixed);
+        EXPECT_EQ(fixed->ra_rad, ra[0]);
+        EXPECT_EQ(fixed->dec_rad, dec[0]);
+    }
+
+    dec[1] = std::nextafter(dec[0], 0.);
+    EXPECT_FALSE(cal_sky_center(ra, dec, true));
+    EXPECT_THROW(cal_sky_center(ra, dec, false), std::invalid_argument);
+}
+
+TEST(PointSourceFrame, InvalidHeaderDoesNotSelectHorizontalFallback) {
+    using citlali::cli::detail::cal_sky_center;
+    const Eigen::VectorXd fixed = Eigen::VectorXd::Zero(2);
+    const Eigen::VectorXd empty;
+    for (const bool horizontal_point : {false, true}) {
+        EXPECT_THROW(cal_sky_center(empty, empty, horizontal_point), std::invalid_argument);
+        Eigen::VectorXd ra = fixed;
+        ra[1] = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_THROW(cal_sky_center(ra, fixed, horizontal_point), std::invalid_argument);
+        Eigen::VectorXd dec = fixed;
+        dec[1] = std::numeric_limits<double>::infinity();
+        EXPECT_THROW(cal_sky_center(fixed, dec, horizontal_point), std::invalid_argument);
+        dec[1] = 2.;
+        EXPECT_THROW(cal_sky_center(fixed, dec, horizontal_point), std::invalid_argument);
+        ra[1] = .1;
+        const Eigen::VectorXd singleton = Eigen::VectorXd::Zero(1);
+        EXPECT_THROW(cal_sky_center(ra, singleton, horizontal_point), std::invalid_argument);
+    }
+}
+
+TEST(PointSourceFrame, OnlyDeclaredHorizontalPointCanProceedWithoutAFixedCenter) {
+    using citlali::cli::detail::allows_horizontal_point_cal;
+    auto request = YAML::Load("{development_reference: configurable-point-v1, mode: POINT, observation: 137574, subobservation: 0, scan: 2}");
+    auto effective = YAML::Load(R"(
+runtime: {reduction_type: pointing}
+successor:
+  schema: citlali-point-v2
+  migration: replace-legacy-point-controls-v2
+  map: {method: containing-pixel, frame: delta-source-AltAz}
+)");
+    EXPECT_TRUE(allows_horizontal_point_cal(request, 137574, 0, 2, effective));
+    EXPECT_FALSE(allows_horizontal_point_cal(request, 137554, 0, 2, effective));
+    auto other = YAML::Clone(request);
+    other["rtc_source_probe"] = YAML::Load("{mode: diagnostic}");
+    EXPECT_FALSE(allows_horizontal_point_cal(other, 137574, 0, 2, effective));
+    other = YAML::Clone(request);
+    other["mode"] = "SCIENCE";
+    EXPECT_FALSE(allows_horizontal_point_cal(other, 137574, 0, 2, effective));
+    other["development_reference"] = "configurable-science-bracket-m0-v1";
+    EXPECT_FALSE(allows_horizontal_point_cal(other, 137574, 0, 2, effective));
+    auto changed = YAML::Clone(effective);
+    changed["successor"]["map"]["frame"] = "radec";
+    EXPECT_FALSE(allows_horizontal_point_cal(request, 137574, 0, 2, changed));
+    changed = YAML::Clone(effective);
+    changed["successor"]["schema"] = "citlali-point-v1";
+    EXPECT_FALSE(allows_horizontal_point_cal(request, 137574, 0, 2, changed));
+}
+
+TEST(PointSourceFrame, SavedCalRejectsChangedFrameOrFabricatedCenter) {
+    using namespace citlali::cli::detail;
+    const std::optional<CalSkyCenter> center{CalSkyCenter{.035, -.009}};
+    YAML::Node horizontal;
+    write_cal_ast_frame(horizontal, std::nullopt);
+    ASSERT_EQ(horizontal["AST_frame"].as<std::string>(), "delta-source-AltAz");
+    EXPECT_EQ(horizontal["AST_center_status"].as<std::string>(), "no-fixed-celestial-center-in-telescope-header");
+    EXPECT_FALSE(horizontal["AST_center_ra_rad"].IsDefined());
+    EXPECT_FALSE(horizontal["AST_center_dec_rad"].IsDefined());
+    EXPECT_NO_THROW(require_cal_ast_frame(horizontal, std::nullopt));
+    EXPECT_THROW(require_cal_ast_frame(horizontal, center), std::exception);
+    auto tampered = YAML::Clone(horizontal);
+    tampered["AST_center_ra_rad"] = center->ra_rad;
+    EXPECT_THROW(require_cal_ast_frame(tampered, std::nullopt), std::exception);
+    tampered = YAML::Clone(horizontal);
+    tampered["AST_frame"] = "J2000-radec-gnomonic-tangent";
+    EXPECT_THROW(require_cal_ast_frame(tampered, std::nullopt), std::exception);
+
+    YAML::Node fixed;
+    write_cal_ast_frame(fixed, center);
+    EXPECT_EQ(fixed["AST_frame"].as<std::string>(), "J2000-radec-gnomonic-tangent");
+    EXPECT_EQ(fixed["AST_method"].as<std::string>(), "bounded-v2-radec-gnomonic-detector-offset-v1");
+    EXPECT_EQ(fixed["AST_coordinate_unit"].as<std::string>(), "degree");
+    EXPECT_FALSE(fixed["AST_center_status"].IsDefined());
+    EXPECT_EQ(fixed["AST_center_ra_rad"].as<double>(), center->ra_rad);
+    EXPECT_EQ(fixed["AST_center_dec_rad"].as<double>(), center->dec_rad);
+    EXPECT_NO_THROW(require_cal_ast_frame(fixed, center));
+    EXPECT_THROW(require_cal_ast_frame(fixed, std::nullopt), std::exception);
+    fixed["AST_center_dec_rad"] = 1.;
+    EXPECT_THROW(require_cal_ast_frame(fixed, center), std::exception);
+}
 
 TEST(ForwardMap, WeightedPointPreservesRelativeNetworkPhaseAtMovingSourceMask) {
     NativeTelescopeData d;
@@ -316,7 +420,7 @@ TEST(ForwardMap, WeightedSciencePreservesRelativeNetworkPhaseAtMovingPointing) {
 }
 
 namespace {
-void check_weighted_native_map(bool science) {
+void check_weighted_native_map(bool science, bool center_available = true) {
     using citlali::cli::detail::weighted_point_native_schedule;
     using citlali::cli::detail::append_weighted_native_map_member;
     auto pair=[](double a,double b){Eigen::VectorXd x(2);x<<a,b;return x;};
@@ -346,7 +450,9 @@ void check_weighted_native_map(bool science) {
                 native[i]+=phase;
                 if (nw==0 && i>=6) native[i]+=.125; // Missing native readout between physical occurrences.
             }
-            const auto pointing=weighted_point_native_schedule(native,1,2,5,trajectory,offsets,ra,0.,assigned,science);
+            const std::optional<AstRtcFk5Center> center =
+                center_available ? std::optional{AstRtcFk5Center{ra,0.}} : std::nullopt;
+            const auto pointing=weighted_point_native_schedule(native,1,2,5,trajectory,offsets,center,assigned,science);
             const PtcMatrix coordinates=pointing.map_coordinates(0.,0.);
             const auto network=std::to_string(nw), detector="physical-channel-"+network;
             // The segment starts at slot 1. Indexing by compact row after the
@@ -415,4 +521,9 @@ TEST(ForwardMap, WeightedPointMapsNativePhasesBothSlewsAndLeavesGap) {
 }
 TEST(ForwardMap, WeightedScienceMapsNativePhasesBothSlewsAndLeavesGap) {
     check_weighted_native_map(true);
+}
+
+TEST(PointSourceFrame, CenterlessNativePointMapsBothSlewsAndGapsWhileScienceRejects) {
+    check_weighted_native_map(false, false);
+    EXPECT_THROW(check_weighted_native_map(true, false), std::invalid_argument);
 }

@@ -1747,7 +1747,8 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     record["APT_manifest"]=cfg["manifest"];record["telescope"]=cfg["telescope"];
     record["AST_goal"]=telescope.source->metadata().dcs_observation_goal;
     record["AST_program"]=telescope.source->metadata().dcs_observation_program;
-    record["AST_offset_identity"]=cal.offset_identity;record["AST_center_ra_rad"]=cal.ra0;record["AST_center_dec_rad"]=cal.dec0;
+    const auto &center=cal.sky_center.value();
+    record["AST_offset_identity"]=cal.offset_identity;record["AST_center_ra_rad"]=center.ra_rad;record["AST_center_dec_rad"]=center.dec_rad;
     record["processing_grid_rows"]=processing.grid.size();record["processing_segments"]=processing.indices.cols();
     record["context_inner"]=processing.inner_context;record["context_outer"]=processing.outer_context;
     record["input_signal_unit"]="raw I/Q; not read or solved";
@@ -1905,6 +1906,13 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     if(point_cal && codes[i]==0) {
       const auto &product=point_cal->producer_networks().at(ids[i]);
       n["point_handoff"]=product.binding();
+      if (product.cal["AST_center_status"]) {
+        auto summary=n["CAL_astrometry"];
+        for (const auto *key : {"AST_frame", "AST_method", "AST_center_status",
+                                "AST_coordinate_unit", "AST_telescope"})
+          summary[key]=product.cal[key];
+        summary["has_celestial_center"]=bool(product.cal["AST_center_ra_rad"] || product.cal["AST_center_dec_rad"]);
+      }
       n["rtc_detector_export_files"]=product.rtc_export_files;
       n["cal_sha256"]=product.receipt_sha;n["processing_sha256"]=product.processing_sha;
       n["learning_binding"]=product.learning["learning_binding"];n["original_parent"]=product.learning["original_parent"];
