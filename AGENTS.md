@@ -186,6 +186,13 @@ package index, but contract work does not silently edit the application tree.
 
 - Use the [incremental builder](spack/README.md#incremental-development-builds)
   by default for all development modes, including Unity qualification retries.
+- Keep verbose mode and all optional high-volume diagnostic output off by
+  default in every reduction mode. Enable only the output needed for a specific
+  investigation. When preparing a run or retry from a template or saved YAML,
+  check the effective settings for inherited opt-ins. For [configured POINT](doc/CONFIGURED_POINT_PIPELINE.md),
+  these include `runtime.verbose` and `successor.products.retain_intermediates`.
+  Ordinary runs still publish required science products, warnings, errors,
+  provenance receipts, and compact detector-exclusion records.
 - Use `$HOME/tolteca/bin/python` for Python.
 - Owner-run local build command (Codex must not execute):
 
