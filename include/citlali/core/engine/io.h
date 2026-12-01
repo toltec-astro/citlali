@@ -1,5 +1,7 @@
 #pragma once
 
+#include <kids/io/toltec.h>
+
 #include <tula/cli.h>
 #include <tula/config/core.h>
 #include <tula/config/flatconfig.h>
@@ -79,6 +81,41 @@ struct RawObs : ConfigMapper<RawObs> {
         }
         const std::string &interface() const { return m_interface; }
         const std::string &filepath() const { return m_filepath; }
+        // Citlali's current acquisition adapter remains single-block. Stub
+        // slots are selected by the native reader, never by filename searches.
+        void check_model_selection() const {
+            if (this->config().has("block") && this->config().get_typed<int>("block") != 0)
+                throw std::runtime_error("Citlali currently requires one complete timestream block (block 0)");
+            if (this->config().has("model_params") && this->config().has("stubs"))
+                throw std::runtime_error("choose exact ECSV model_params or acquisition stubs");
+        }
+        std::string model_params_filepath() const {
+            check_model_selection();
+            return this->config().has("model_params")
+                ? this->config().get_filepath(std::tuple{"model_params", "filepath"}) : "";
+        }
+        auto stubs() const {
+            check_model_selection();
+            const auto base = this->config().filepath()
+                ? this->config().filepath()->parent_path() : std::filesystem::path{};
+            return kids::io::resolve_stubs(this->config().has("stubs")
+                ? this->config().get_node("stubs") : YAML::Node{}, filepath(), base);
+        }
+        std::string stubs_yaml() const {
+            YAML::Node entries(YAML::NodeType::Sequence);
+            for (const auto &stub : stubs()) {
+                YAML::Node entry;
+                entry["filepath"] = stub.filepath.string();
+                entry["mode"] = stub.mode == kids::io::StubMode::override ? "override" : "default";
+                entries.push_back(entry);
+            }
+            return YAML::Dump(entries);
+        }
+        kids::reduce::ModelParamsTable model_params() const {
+            const auto path = model_params_filepath();
+            if (!path.empty()) return kids::io::read_model_params_ecsv(path);
+            return kids::io::read_model_params_header(filepath(), 0, stubs());
+        }
 
     private:
         std::string m_interface{};

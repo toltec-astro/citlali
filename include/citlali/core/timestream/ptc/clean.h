@@ -2,12 +2,34 @@
 
 #include <string>
 #include <Eigen/Core>
+#include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
 #include <Spectra/SymEigsSolver.h>
 
 #include <citlali/core/utils/utils.h>
 
 namespace timestream {
+
+/// Pairwise covariance of already centered samples. Fewer than two shared
+/// valid samples provide no covariance estimate; keep that matrix entry zero.
+/// The PTC caller rejects entire channels with fewer than two valid samples.
+template <typename DerivedA, typename DerivedB, typename DerivedC>
+Eigen::MatrixXd masked_covariance(const Eigen::DenseBase<DerivedA> &scans,
+                                 const Eigen::DenseBase<DerivedB> &flags,
+                                 const Eigen::DenseBase<DerivedC> &apt_flags) {
+    Eigen::MatrixXd valid = (!flags.derived().array()).template cast<double>();
+    for (Eigen::Index i=0; i<scans.cols(); ++i)
+        if (apt_flags.derived()(i)!=0) valid.col(i).setZero();
+    // Select rather than multiply: a masked NaN must not contaminate neighbors.
+    Eigen::MatrixXd samples = (valid.array()!=0).select(scans.derived(), 0.);
+    if (!samples.allFinite())
+        throw std::runtime_error("PCA received an unflagged nonfinite sample");
+    Eigen::MatrixXd counts = valid.adjoint() * valid;
+    Eigen::MatrixXd cov = samples.adjoint() * samples;
+    for (Eigen::Index i=0; i<cov.size(); ++i)
+        cov(i) = counts(i)>=2 ? cov(i)/(counts(i)-1) : 0.;
+    return cov;
+}
 
 class Cleaner {
 public:
@@ -126,32 +148,8 @@ template <Cleaner::EigenSolverBackend backend, typename DerivedA, typename Deriv
 auto Cleaner::calc_eig_values(const Eigen::DenseBase<DerivedA> &scans, const Eigen::DenseBase<DerivedB> &flags,
                               Eigen::DenseBase<DerivedC> &apt_flags, const Eigen::Index group_n_eig) {
 
-    // dimensions
-    Eigen::Index n_dets = scans.cols();
-
-    // make copy of flags
-    Eigen::MatrixXd f = abs(flags.derived().template cast<double> ().array() - 1);
-
-    // zero out flagged detectors in apt table.  we need to do this because we want
-    // to make maps of all detectors when in detector mode so the timestreams cannot
-    // be completely flagged.
-    for (Eigen::Index i=0; i<n_dets; i++) {
-        if (apt_flags.derived()(i)!=0) {
-            f.col(i).setZero();
-        }
-    }
-
-    // container for covariance matrix
-    Eigen::MatrixXd pca_cov(n_dets, n_dets);
-
-    // number of unflagged samples
-    auto denom = (f.adjoint() * f).array() - 1;
-
-    // multiply scans by flags to remove flagged signal
-    auto det = (scans.derived().array()*f.array()).matrix();
-
-    // calculate the covariance matrix
-    pca_cov.noalias() = ((det.adjoint() * det).array() / denom.array()).matrix();
+    const Eigen::Index n_dets = scans.cols();
+    Eigen::MatrixXd pca_cov = masked_covariance(scans, flags, apt_flags);
 
     /*Eigen::VectorXd avg_corrs(n_dets);
     avg_corrs.setZero();
@@ -278,9 +276,33 @@ auto Cleaner::remove_eig_values(const Eigen::DenseBase<DerivedA> &scans, const E
 
     logger->debug("removing {} largest eigenvalue(s)", limit_index);
 
-    // subtract out the desired eigenvectors
-    Eigen::MatrixXd proj = scans.derived() * evecs.derived().leftCols(limit_index);
-    cleaned_scans.derived().noalias() = scans.derived() - proj * evecs.derived().adjoint().topRows(limit_index);
+    // Estimate amplitudes only from observed values. Filled entries may be
+    // arbitrary without changing any valid output. Missing basis rows require
+    // a Gram correction; zeroing alone would shrink the removed amplitudes.
+    const Eigen::MatrixXd basis=evecs.derived().leftCols(limit_index);
+    Eigen::MatrixXd clean=scans.derived();
+    Eigen::Array<bool,Eigen::Dynamic,1> unsupported(scans.rows());
+    unsupported.setConstant(false);
+    if(!flags.derived().any()) {
+        cleaned_scans.derived()=clean-(clean*basis)*basis.transpose();
+        return unsupported;
+    }
+    for(Eigen::Index t=0;t<scans.rows();++t) {
+        Eigen::MatrixXd gram=Eigen::MatrixXd::Zero(limit_index,limit_index);
+        Eigen::VectorXd rhs=Eigen::VectorXd::Zero(limit_index);
+        for(Eigen::Index c=0;c<scans.cols();++c) if(!flags(t,c)) {
+            gram.noalias()+=basis.row(c).transpose()*basis.row(c);
+            rhs.noalias()+=basis.row(c).transpose()*scans(t,c);
+        }
+        if(limit_index==0) continue;
+        Eigen::LDLT<Eigen::MatrixXd> solve(gram);
+        if(solve.info()!=Eigen::Success || solve.vectorD().minCoeff()<1e-10) {
+            unsupported(t)=true; clean.row(t).setZero(); continue;
+        }
+        clean.row(t)-=(basis*solve.solve(rhs)).transpose();
+    }
+    cleaned_scans.derived()=clean;
+    return unsupported;
 }
 
 } // namespace timestream

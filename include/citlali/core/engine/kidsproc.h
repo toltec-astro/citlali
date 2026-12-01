@@ -1,6 +1,7 @@
 #pragma once
 
 #include <kids/timestream/solver.h>
+#include <kids/io/toltec.h>
 #include <kids/toltec/timestream.h>
 
 #include <tula/datatable.h>
@@ -8,6 +9,7 @@
 
 #include <citlali/core/utils/fits_io.h>
 #include <citlali/core/engine/io.h>
+#include <citlali/core/engine/kids_readout.h>
 
 /**
  * @brief The KIDs data solver struct
@@ -26,10 +28,17 @@ struct KidsDataProc : ConfigMapper<KidsDataProc> {
     KidsDataProc(config_t config)
         : Base{std::move(config)},
           m_solver{Solver::Config{
-              {"fitreportdir", this->config().get_str(std::tuple{"solver", "fitreportdir"})},
               {"exmode", this->config().get_str(std::tuple{"solver", "parallel_policy"})},
               {"extra_output", false},
-          }} {}
+          }} {
+        const auto policy_key=std::tuple{"solver", "sample_acceptance"};
+        if(this->config().has(policy_key)) sample_acceptance=this->config().get_str(policy_key);
+        acceptance=kids::reduce::parse_sample_acceptance(sample_acceptance);
+        m_solver.config.set("sample_acceptance", sample_acceptance);
+        const auto key=std::tuple{"solver", "joint_state_step_max"};
+        if (this->config().has(key))
+            m_solver.config.set("joint_state_step_max", this->config().get_typed<double>(key));
+    }
 
     static auto check_config(const config_t &config)
         -> std::optional<std::string> {
@@ -76,9 +85,9 @@ struct KidsDataProc : ConfigMapper<KidsDataProc> {
                      std::vector<Eigen::Index> &);
 
     // populate rtc
-    template <typename loaded_t>
+    template <typename loaded_t, typename RTC>
     auto populate_rtc(loaded_t &, const int, const int,
-                      const std::string);
+                      const std::string, const engine::Calib &, RTC &);
 
     // load rawobs with gaps
     template <typename DerivedA, typename DerivedB, typename DerivedC>
@@ -90,13 +99,13 @@ struct KidsDataProc : ConfigMapper<KidsDataProc> {
                           const double);
 
     // populate rtc with gaps
-    template <typename LoadedType, typename DerivedA, typename DerivedB, typename DerivedC, typename DerivedD>
+    template <typename LoadedType, typename DerivedA, typename DerivedB, typename DerivedC, typename DerivedD, typename RTC>
     auto populate_rtc_gaps(LoadedType &, Eigen::DenseBase<DerivedA>&,
                           std::vector<DerivedB>&,
                           std::vector<DerivedC>&,
                           const int, const double,
                           Eigen::DenseBase<DerivedD>&,
-                          const int, const int, const std::string);
+                          const int, const int, const std::string, const engine::Calib &, RTC &);
 
     Solver &solver() { return m_solver; }
 
@@ -109,6 +118,14 @@ struct KidsDataProc : ConfigMapper<KidsDataProc> {
     }
 
 private:
+    static Solver::Config model_config(const RawTimeStream &data) {
+        const auto path = data.meta.get_typed<std::string>("model_params_file");
+        if (!path.empty()) return {{"fitreportfile", path}};
+        return {{"model_params_nc", data.meta.get_typed<std::string>("model_params_nc")},
+                {"stubs", data.meta.get_typed<std::string>("model_stubs")}};
+    }
+    std::string sample_acceptance="physical";
+    kids::reduce::SampleAcceptance acceptance=kids::reduce::SampleAcceptance::physical;
     Solver m_solver;
 };
 
@@ -139,9 +156,12 @@ auto KidsDataProc::reduce_data_item(const RawObs::DataItem &data_item,
     // read data
     auto source = data_item.filepath();
     auto rts = kids::toltec::read_raw_timestream_slice(
-        source,
-        {std::get<0>(slice), std::get<1>(slice), std::get<2>(slice)});
-    auto result = this->solver()(rts, Solver::Config{});
+        source, {std::get<0>(slice), std::get<1>(slice), std::get<2>(slice)});
+    const auto report = data_item.model_params_filepath();
+    auto config = report.empty()
+        ? Solver::Config{{"model_params_nc", source}, {"stubs", data_item.stubs_yaml()}}
+        : Solver::Config{{"fitreportfile", report}};
+    auto result = this->solver()(rts, config);
     return result;
 }
 
@@ -160,83 +180,38 @@ auto KidsDataProc::load_data_item(const RawObs::DataItem &data_item,
     logger->debug("kids reduce data_item {}", data_item);
     // read data
     auto source = data_item.filepath();
-    return kids::toltec::read_raw_timestream_slice(
+    auto result = kids::toltec::read_raw_timestream_slice(
         source,
         {std::get<0>(slice), std::get<1>(slice), std::get<2>(slice)});
+    result.meta.set("citlali_network", std::stoi(data_item.interface().substr(6)));
+    result.meta.set("model_params_file", data_item.model_params_filepath());
+    result.meta.set("model_params_nc", data_item.filepath());
+    result.meta.set("model_stubs", data_item.stubs_yaml());
+    return result;
 }
 
 auto KidsDataProc::load_fit_report(const RawObs &rawobs) {
-    std::vector<Eigen::MatrixXd> kids_models;
+    std::vector<Eigen::MatrixXd> tables;
     std::vector<std::string> header;
-
-    for (const auto &data_item : rawobs.kidsdata()) {
-        auto meta = get_data_item_meta(data_item);
-        //auto fitreport = this->solver().loadfitreport(this->config(),meta);
-
-        namespace fs = std::filesystem;
-        auto pattern = meta.get_str("cal_file");
-        std::string filepath{};
-        if (this->solver().config.has("fitreportfile")) {
-            filepath = this->solver().config.get_str("fitreportfile");
-        } else if (this->solver().config.has("fitreportdir")) {
-            auto dir = this->solver().config.get_str("fitreportdir");
-            logger->info("look for fitreport dir {} with pattern {}", dir, pattern);
-            auto candidates = tula::filename_utils::find_regex(dir, pattern);
-            if (!candidates.empty()) {
-                filepath = candidates[0];
-            } else {
-                throw std::runtime_error(fmt::format(
-                    "no fit report found in {} that matches {}", dir, pattern));
-            }
-        } else {
-            throw std::runtime_error(
-                fmt::format("no fit report location specified."));
+    for (const auto &item : rawobs.kidsdata()) {
+        const auto model = item.get().model_params();
+        std::vector<std::string> names{"f_out", "f_in", "flag"};
+        for (const auto &parameter : model.model.parameters) names.push_back(parameter.name);
+        if (!header.empty() && header != names)
+            throw std::runtime_error("KIDs model schemas differ within an observation");
+        header = std::move(names);
+        Eigen::MatrixXd table(model.channels.size(), header.size());
+        table.col(0) = model.f_out_hz.size() ? model.f_out_hz : model.f_in_hz;
+        table.col(1) = model.f_in_hz;
+        for (std::size_t row = 0; row < model.channels.size(); ++row) {
+            if (model.channels[row] != static_cast<kids::reduce::Index>(row))
+                throw std::runtime_error("Citlali requires complete models in acquired channel order");
+            table(row, 2) = model.fit_flags.empty() ? 0 : model.fit_flags[row];
         }
-        logger->info("use fitreport file {}", filepath);
-        //std::vector<std::string> header;
-        header.clear();
-        Eigen::MatrixXd table;
-        using meta_t = RawTimeStreamMeta;
-        meta_t meta_cal{};
-
-        try {
-            YAML::Node meta_;
-            table = datatable::read<double, datatable::Format::ecsv>(
-                filepath, &header, &meta_);
-            auto meta_map =
-                tula::ecsv::meta_to_map<typename meta_t::storage_t::key_type,
-                                        typename meta_t::storage_t::mapped_type>(
-                    meta_, &meta_);
-            meta_cal = meta_t{std::move(meta_map)};
-
-            kids_models.push_back(std::move(table));
-            if (!meta_.IsNull()) {
-                logger->warn("un recongnized meta:\n{}", YAML::Dump(meta_));
-            }
-        } catch (datatable::ParseError &e) {
-            logger->warn("unable to read fitreport file as ECSV {}: {}", filepath,
-                        e.what());
-            try {
-                table = datatable::read<double, datatable::Format::ascii>(filepath,
-                                                                          &header);
-                kids_models.push_back(std::move(table));
-
-            } catch (datatable::ParseError &e) {
-                logger->warn("unable to read fitreport file as ASCII {}: {}",
-                            filepath, e.what());
-                throw e;
-            }
-        }
-        logger->info("meta_cal: {}", meta_cal.pformat());
-        logger->info("table {}",table);
-        logger->info("header {}",header);
-
-        //return std::tuple{
-        //                  kids::ToneAxis(std::move(table).transpose(), std::move(header)),
-        //                  std::move(meta_cal)};
+        table.rightCols(model.parameters.cols()) = model.parameters;
+        tables.push_back(std::move(table));
     }
-
-    return std::tuple{std::move(kids_models), std::move(header)};
+    return std::tuple{std::move(tables), std::move(header)};
 }
 
 template <typename Derived>
@@ -260,54 +235,33 @@ auto KidsDataProc::load_rawobs(const RawObs &rawobs, const Eigen::Index scan,
     return result;
 }
 
-template <typename loaded_t>
-auto KidsDataProc::populate_rtc(loaded_t &loaded,
-                                const int n_pts, const int n_det,
-                                const std::string data_type) {
-    // resize data
-    Eigen::MatrixXd data(n_pts, n_det);
+template <typename loaded_t, typename RTC>
+auto KidsDataProc::populate_rtc(loaded_t &loaded, const int n_pts, const int n_det,
+                                const std::string data_type, const engine::Calib &calib, RTC &rtc) {
+    Eigen::MatrixXd data = Eigen::MatrixXd::Zero(n_pts, n_det);
+    rtc.flags.data.setOnes(n_pts, n_det);
+    rtc.kids.allocate(n_pts, n_det);
+    rtc.kids.metadata["schema"]="kids.map_readout/1";
+    rtc.kids.metadata["sample_acceptance"]=sample_acceptance;
+    rtc.kids.metadata["map_exclusion_mask"]=kids::reduce::sample_exclusion_mask(acceptance);
+    for (auto &raw : loaded) {
+        int nw=raw.meta.template get_typed<int>("citlali_network");
+        auto options = model_config(raw);
+        engine::select_readout_groups(options, calib, nw);
+        auto result = this->solver()(raw, options);
+        auto projected=engine::project_kids(result,raw,calib,nw,data_type,acceptance);
+        auto [start,end]=calib.nw_limits.at(nw);
+        if (projected.data.rows()!=n_pts) throw std::runtime_error("KIDs sample count differs from RTC");
+        data.middleCols(start,end-start)=projected.data;
+        rtc.flags.data.middleCols(start,end-start)=projected.mask;
+        for (const auto &[name,values]:projected.diagnostics.samples)
+            rtc.kids.samples.at(name).middleCols(start,end-start)=values;
+        rtc.kids.metadata["networks"].push_back(projected.diagnostics.metadata);
+        auto input=rtc.kids.metadata["input_slices"][std::to_string(nw)];
+        for (const auto *key:{"start","stop","step","size"})
+            input[key]=raw.meta.template get_typed<int>(std::string("sample_slice_")+key);
 
-    Eigen::Index i = 0;
-    // loop through raw timestream objects
-    for (auto it = loaded.begin(); it != loaded.end(); ++it) {
-        // run the solver
-        auto result = this->solver()(*it, Solver::Config{});
-        // get number of rows
-        Eigen::Index n_rows = result.data_out.xs.data.rows();
-        // get number of cols
-        Eigen::Index n_cols = result.data_out.xs.data.cols();
-
-        // get xs
-        if (data_type == "xs") {
-            data.block(0, i, n_rows, n_cols) = result.data_out.xs.data;
-        }
-        // get rs
-        else if (data_type == "rs") {
-            data.block(0, i, n_rows, n_cols) = result.data_out.rs.data;
-        }
-        // get is
-        else if (data_type == "is") {
-            data.block(0, i, n_rows, n_cols) = result.data.is.data;
-        }
-        // get qs
-        else if (data_type == "qs") {
-            data.block(0, i, n_rows, n_cols) = result.data.qs.data;
-        }
-        // increment columns
-        i += n_cols;
     }
-
-    // check for nans
-    if ((data.array().isNaN()).any()) {
-        logger->error("nan found in data! Check that your KIDs data dir is correct.");
-        std::exit(EXIT_FAILURE);
-    }
-    // check for infs
-    if ((data.array().isInf()).any()) {
-        logger->error("inf found in data! Check that your KIDs data dir is correct.");
-        std::exit(EXIT_FAILURE);
-    }
-
     return data;
 }
 
@@ -361,88 +315,67 @@ auto KidsDataProc::load_rawobs_gaps(const RawObs &rawobs, const Eigen::Index sca
     return result;
 }
 
-template <typename LoadedType, typename DerivedA, typename DerivedB, typename DerivedC, typename DerivedD>
+template <typename LoadedType, typename DerivedA, typename DerivedB, typename DerivedC, typename DerivedD, typename RTC>
 auto KidsDataProc::populate_rtc_gaps(LoadedType &loaded, Eigen::DenseBase<DerivedA>& t_common,
                                      std::vector<DerivedB>& times,
                                      std::vector<DerivedC>& masks,
-                                     const int scan,
-                                     const double tol,
+                                     const int scan, const double tol,
                                      Eigen::DenseBase<DerivedD>& scan_indices,
-                                     const int n_pts, const int n_det, const std::string data_type) {
-    // resize data
-    Eigen::MatrixXd data(n_pts, n_det);
-
-    double t0 = t_common(scan_indices(2, scan));
-    double t1 = t_common(scan_indices(3, scan));
-
-    Eigen::Index i = 0, j = 0;
-    // loop through raw timestream objects
-    for (auto it = loaded.begin(); it != loaded.end(); ++it) {
-        // run the solver
-        auto result = this->solver()(*it, Solver::Config{});
-        // get number of rows
-        Eigen::Index n_rows = result.data_out.xs.data.rows();
-        // get number of cols
-        Eigen::Index n_cols = result.data_out.xs.data.cols();
-
-        Eigen::MatrixXd block(n_rows, n_cols);
-
-        // get xs
-        if (data_type == "xs") {
-            block = result.data_out.xs.data;
-        } else if (data_type == "rs") {
-            block = result.data_out.rs.data;
-        } else if (data_type == "is") {
-            block = result.data.is.data;
-        } else if (data_type == "qs") {
-            block = result.data.qs.data;
+                                     const int n_pts, const int n_det, const std::string data_type,
+                                     const engine::Calib &calib, RTC &rtc) {
+    Eigen::MatrixXd data = Eigen::MatrixXd::Zero(n_pts,n_det);
+    rtc.flags.data.setOnes(n_pts,n_det);
+    rtc.kids.allocate(n_pts,n_det);
+    rtc.kids.metadata["schema"]="kids.map_readout/1";
+    rtc.kids.metadata["sample_acceptance"]=sample_acceptance;
+    rtc.kids.metadata["map_exclusion_mask"]=kids::reduce::sample_exclusion_mask(acceptance);
+    rtc.kids.metadata["time_alignment"]="linear data interpolation; endpoint flag union, minimum rank, maximum condition and residual";
+    const double t0=t_common(scan_indices(2,scan)), t1=t_common(scan_indices(3,scan));
+    Eigen::Index j=0;
+    for (auto &raw:loaded) {
+        int nw=raw.meta.template get_typed<int>("citlali_network");
+        auto options = model_config(raw);
+        engine::select_readout_groups(options, calib, nw);
+        auto result=this->solver()(raw,options);
+        auto projected=engine::project_kids(result,raw,calib,nw,data_type,acceptance);
+        const auto [start,end]=calib.nw_limits.at(nw);
+        Eigen::Index first=0;
+        while (first<times[j].size()) {
+            double t=times[j](first);
+            if (t>=t0-tol) { if (t>t0+tol) --first; break; } ++first;
         }
-
-        Eigen::Index i_start = 0;
-        while (i_start < times[j].size()) {
-            double t = times[j](i_start);
-            if (t >= t0 - tol) {
-                 if (t > t0 + tol) {
-                    i_start--;
+        Eigen::Index last=first;
+        while (last<times[j].size()) {
+            double t=times[j](last);
+            if (t>=t1-tol) { if (t>t1+tol) --last; break; } ++last;
+        }
+        if (first<0 || last>=times[j].size() || last-first+1!=projected.data.rows())
+            throw std::runtime_error("KIDs interpolation sample bounds differ from loaded data");
+        auto time=times[j].segment(first,last-first+1);
+        auto common=t_common.segment(scan_indices(2,scan),n_pts);
+        auto mask=masks[j].segment(scan_indices(2,scan),n_pts);
+        data.middleCols(start,end-start)=engine_utils::interp_data(common,mask,time,projected.data);
+        Eigen::Index hi=0;
+        for (Eigen::Index s=0;s<n_pts;++s) {
+            while (hi<time.size()-1 && time(hi)<common(s)) ++hi;
+            Eigen::Index lo=(time(hi)==common(s) || hi==0)?hi:hi-1;
+            for (Eigen::Index c=0;c<end-start;++c) {
+                for (auto &[name,values]:rtc.kids.samples) {
+                    const auto &v=projected.diagnostics.samples.at(name);
+                    values(s,start+c)=name=="kids_sample_flag" ?
+                        (static_cast<int>(v(lo,c)) | static_cast<int>(v(hi,c)) | (mask(s)?0:1)) :
+                        name=="kids_rank"?std::min(v(lo,c),v(hi,c)):std::max(v(lo,c),v(hi,c));
                 }
-                break;
+                rtc.flags.data(s,start+c)=!mask(s) || projected.mask(lo,c) || projected.mask(hi,c);
+                if (rtc.flags.data(s,start+c)) data(s,start+c)=0.;
             }
-            ++i_start;
         }
+        rtc.kids.metadata["networks"].push_back(projected.diagnostics.metadata);
+        auto input=rtc.kids.metadata["input_slices"][std::to_string(nw)];
+        for (const auto *key:{"start","stop","step","size"})
+            input[key]=raw.meta.template get_typed<int>(std::string("sample_slice_")+key);
 
-        Eigen::Index i_end = i_start;
-        while (i_end < times[j].size()) {
-            double t = times[j](i_end);
-            if (t >= t1 - tol) {
-                if (t > t1 + tol) {
-                    i_end--;
-                }
-                break;
-            }
-            ++i_end;
-        }
-
-        block = engine_utils::interp_data(t_common.segment(scan_indices(2,scan), n_pts),
-                                          masks[j].segment(scan_indices(2,scan), n_pts),
-                                          times[j].segment(i_start, i_end - i_start + 1),
-                                          block);
-
-        data.block(0, i, n_pts, n_cols) = block;
-        // increment columns
-        i += n_cols;
-        j++;
+        ++j;
     }
-
-    // check for nans
-    if ((data.array().isNaN()).any()) {
-        logger->error("nan found in data! Check that your KIDs data dir is correct.");
-        std::exit(EXIT_FAILURE);
-    }
-    // check for infs
-    if ((data.array().isInf()).any()) {
-        logger->error("inf found in data! Check that your KIDs data dir is correct.");
-        std::exit(EXIT_FAILURE);
-    }
-
     return data;
 }

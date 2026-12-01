@@ -173,6 +173,19 @@ template <class calib_type>
 void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKind::PTC, Eigen::MatrixXd> &out,
                   calib_type &calib, std::string pixel_axes, std::string map_grouping) {
 
+    // Covariance and variance require at least two valid samples. Such a
+    // channel has no estimable fluctuation in this chunk and gets no map weight.
+    Eigen::Index undersampled = 0;
+    for (Eigen::Index i=0; i<in.flags.data.cols(); ++i) {
+        const auto count = (!in.flags.data.col(i).array()).count();
+        if (count == 1) {
+            in.flags.data.col(i).setOnes();
+            ++undersampled;
+        }
+    }
+    if (undersampled)
+        logger->warn("flagged {} channel(s) with fewer than two valid samples before PCA", undersampled);
+
     // subtract mean from data and kernel
     subtract_mean(in);
 
@@ -264,8 +277,11 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                     }
 
                     // remove eigenvalues from the data and reconstruct the tod
-                    cleaner.remove_eig_values<timestream::Cleaner::SpectraBackend>(in_scans_block, masked_flags, evals, evecs, out_scans_block,
+                    const auto unsupported=cleaner.remove_eig_values<timestream::Cleaner::SpectraBackend>(in_scans_block, masked_flags, evals, evecs, out_scans_block,
                                                                                    cleaner.n_eig_to_cut[arr_index](indx));
+
+                    for(Eigen::Index t=0;t<n_pts;++t) if(unsupported(t))
+                        out.flags.data.block(t,start_index,1,n_dets).setOnes();
 
                     if (in.kernel.data.size()!=0) {
                         // check if any good flags

@@ -140,6 +140,18 @@ private:
 // make apt table from raw files instead of an ecsv table
 template <class EngineType>
 void TimeOrderedDataProc<EngineType>::get_apt_from_files(const RawObs &rawobs) {
+    // An explicitly supplied APT owns identities and calibration exclusions for
+    // both singlets and joint resonators. Generate rows only when none is supplied.
+    for (const auto &cal : rawobs.cal_items()) if (cal.type()==RawObs::CalItemType::array_prop_table) {
+        std::vector<std::string> files, interfaces;
+        for (const RawObs::DataItem &item : rawobs.kidsdata()) {
+            files.push_back(item.filepath());
+            interfaces.push_back(item.interface());
+        }
+        engine().calib.get_apt(rawobs.array_prop_table().filepath(), files, interfaces);
+        return;
+    }
+
     using namespace netCDF;
     using namespace netCDF::exceptions;
 
@@ -265,6 +277,27 @@ void TimeOrderedDataProc<EngineType>::get_tone_freqs_from_files(const RawObs &ra
         }
     }
 
+    if (engine().calib.kids_readout.IsMap()) {
+        // Recoverability is measured by the joint response rank and conditioning,
+        // not by a distance veto on the coordinate probes.
+        engine().calib.apt["duplicate_tone"].setZero(engine().calib.n_dets);
+        for (const auto &[nw, limits] : engine().calib.nw_limits) {
+            if (engine::readout_network(engine().calib,nw).IsMap()) {
+                engine::set_mixed_tone_flags(engine().calib,nw,tone_freqs[nw].col(0),engine().rtcproc.delta_f_min_Hz);
+                continue;
+            }
+            const auto [start,end]=limits;
+            if (tone_freqs[nw].size()!=end-start) throw std::runtime_error("APT channel count differs from acquired tones");
+            engine().calib.apt["tone_freq"].segment(start,end-start)=tone_freqs[nw].col(0);
+            for (Eigen::Index d=start;d<end;++d) {
+                double separation=std::numeric_limits<double>::infinity();
+                if (d>start) separation=std::min(separation,std::abs(engine().calib.apt["tone_freq"](d)-engine().calib.apt["tone_freq"](d-1)));
+                if (d+1<end) separation=std::min(separation,std::abs(engine().calib.apt["tone_freq"](d+1)-engine().calib.apt["tone_freq"](d)));
+                engine().calib.apt["duplicate_tone"](d)=separation<engine().rtcproc.delta_f_min_Hz;
+            }
+        }
+        return;
+    }
     engine().calib.apt["tone_freq"].resize(engine().calib.n_dets);
 
     // add the nws and arrays to the apt table
@@ -408,6 +441,11 @@ void TimeOrderedDataProc<EngineType>::check_inputs(const RawObs &rawobs) {
     using namespace netCDF;
     using namespace netCDF::exceptions;
 
+    if (engine().calib.kids_readout.IsMap()) {
+        if (engine().run_coadd && engine().map_grouping=="detector")
+            throw std::runtime_error("Joint detector coaddition requires UID alignment across observations; reduce per-observation detector maps first");
+        return; // Checked by explicit UID/component projection.
+    }
     Eigen::Index n_dets = 0;
 
     // loop through input files

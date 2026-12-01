@@ -13,11 +13,17 @@ namespace engine {
 
 class Calib {
 public:
+    // Write typed detector identities and compact recovery summaries in beammap APTs.
+    void write_apt(const std::string &filepath) const;
+    void update_kids_diagnostics(const YAML::Node &diagnostics);
+
     // get logger
     std::shared_ptr<spdlog::logger> logger = spdlog::get("citlali_logger");
 
     // apt filepath
     std::string apt_filepath;
+    YAML::Node kids_readout;
+    std::vector<std::int64_t> detector_uids, detector_uid_refs;
     // apt table
     std::map<std::string, Eigen::VectorXd> apt;
     // hwpr angle and timing

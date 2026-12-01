@@ -87,12 +87,18 @@ inline auto to_map_from_ecsv_mixted_type(std::string filepath) {
     std::map<std::string, std::string> map_with_strs;
 
     // to hold meta data
-    YAML::Node meta{};
+    YAML::Node meta{}, original_meta;
+    std::vector<std::int64_t> detector_uids, detector_uid_refs;
 
     std::ifstream fo(filepath);
     try {
         // read in header
         auto hdr = ECSVHeader::read(fo);
+        original_meta = YAML::Node(YAML::NodeType::Map);
+        if (hdr.meta().IsSequence()) {
+            for (const auto &entry : hdr.meta())
+                for (const auto &kv : entry) original_meta[kv.first.as<std::string>()] = YAML::Clone(kv.second);
+        } else original_meta = YAML::Clone(hdr.meta());
         // create table
         auto tbl = ECSVTable(hdr);
         // parse the contents
@@ -132,6 +138,20 @@ inline auto to_map_from_ecsv_mixted_type(std::string filepath) {
                 tbl.col<int64_t>(col).data.template cast<double>().matrix();
         }
 
+        for (const auto *name : {"uid", "uid_ref"}) {
+            auto &dest = std::string(name)=="uid" ? detector_uids : detector_uid_refs;
+            if (std::find(int64_colnames.begin(), int64_colnames.end(), name) != int64_colnames.end()) {
+                auto ids = tbl.col<int64_t>(name).data;
+                dest.assign(ids.data(), ids.data()+ids.size());
+            } else if (std::find(int_colnames.begin(), int_colnames.end(), name) != int_colnames.end()) {
+                auto ids = tbl.col<int>(name).data;
+                dest.assign(ids.data(), ids.data()+ids.size());
+            }
+        }
+        // Fit flags use all 32 unsigned bits and must survive APT loading.
+        for (const auto &col : tbl.array_data<std::uint32_t>().colnames())
+            table[col] = tbl.col<std::uint32_t>(col).data.template cast<double>().matrix();
+
         // get bools
         auto bool_colnames = tbl.array_data<bool>().colnames();
         for (auto & col : bool_colnames) {
@@ -158,5 +178,5 @@ inline auto to_map_from_ecsv_mixted_type(std::string filepath) {
     }
 
     // return map and header
-    return std::tuple {table, header, map_with_strs};
+    return std::tuple {table, header, map_with_strs, original_meta, detector_uids, detector_uid_refs};
 }
