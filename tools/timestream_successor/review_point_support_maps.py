@@ -13,7 +13,7 @@ from inspect_forward_map import digest, require
 from point_additive import NoiseRequest, learn
 from point_additive_diagnostics import save_json
 from point_empirical import coordinates, patch, source_patch
-from point_expected import MASKED_METHOD, measure_expected
+from point_expected import MASKED_METHOD, measure_expected, source_coverage
 from point_fruit_diagnostics import load
 from point_reference import measure_forward
 
@@ -50,6 +50,29 @@ def bound_maps(run):
         paths[band] = path
     require(set(paths) == set(ARRAYS), "three verified final bands are required")
     return record, paths
+
+
+def strip_control_passed(guard, core_supported_at_reference):
+    """A known missing core must yield no pointing from a completed fit attempt."""
+    if core_supported_at_reference != 0 or guard["status"] != "failed" or not guard["complete"]:
+        return False
+    if guard["accepted"] or guard["optimizer_calls"] != 1 or any(
+        guard.get(key) is not None
+        for key in ("accepted_parameters", "accepted_centroid_tangent_arcsec", "pointing_correction",
+                    "sigma_A", "SNR_A")
+    ):
+        return False
+    diagnostic = guard.get("diagnostic") or {}
+    radius = diagnostic.get("centroid_radius_arcsec")
+    if not (diagnostic.get("converged") and diagnostic.get("finite")
+            and radius is not None and np.isfinite(radius) and radius >= 0):
+        return False
+    if radius > 20.:
+        return guard["cause"] == "centroid outside expected-source 20 arcsec disk"
+    return guard["cause"] in (
+        "insufficient coverage within half a nominal FWHM of the centroid",
+        "insufficient coverage in a quadrant within one nominal FWHM of the centroid",
+    )
 
 
 def masked_controls(path, reference):
@@ -103,6 +126,15 @@ def masked_controls(path, reference):
         if name.startswith("two_"):
             # Descriptive replay target: less than half of this map's 2 arcsec pixel.
             passed = guard["accepted"] and result["centroid_change_arcsec"] <= 1.
+        elif name == "missing_strip":
+            # Use the intact centroid only to verify what the injected strip removed.
+            # The masked fit above uses its own seed, geometry and covariance.
+            before = reference["support_check"]["core_supported"]
+            after = source_coverage(x, y, disk & use, (cx, cy), beam, stamp)["core_supported"]
+            result.update(reference_centroid_arcsec=[cx, cy], core_pixels_before=before,
+                          core_pixels_after=after, fitted_radius_arcsec=(
+                              guard.get("diagnostic") or {}).get("centroid_radius_arcsec"))
+            passed = before > 0 and strip_control_passed(guard, after)
         else:
             passed = guard["complete"] and not guard["accepted"] and (
                 "support" in str(guard["cause"]).lower() or "coverage" in str(guard["cause"]).lower()
@@ -176,6 +208,9 @@ def main():
               f"Az/El={guard['accepted_centroid_tangent_arcsec']}; cause={guard['cause']}")
     for name, result in controls.items():
         print(f"control {name}: {result['outcome']}")
+        if name == "missing_strip":
+            print(f"  core pixels {result['core_pixels_before']} -> {result['core_pixels_after']}; "
+                  f"fitted radius (arcsec)={result['fitted_radius_arcsec']}; cause={result['cause']}")
     print(f"Saved-map table: {table['status']}, pointing_eligible={table['pointing_eligible']}, "
           f"reason={table['cause']}. Outputs: {output}")
     print(f"All controls passed: {controls_passed}. The parent bracket remains unregistered.")

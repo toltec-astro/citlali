@@ -11,6 +11,7 @@ import configured_point_products as products
 import point_expected as expected
 from inspect_point_source import gaussian
 from point_empirical import coordinates
+from review_point_support_maps import strip_control_passed
 from test_configured_point_products import refresh_bundle
 from test_configured_point_table import metadata
 from test_configured_point_weighted import weighted_map
@@ -138,6 +139,48 @@ def test_local_gap_blocks_bright_fit_even_with_high_global_coverage(scene, gap):
     assert result['complete'] and not result['accepted'] and result['optimizer_calls'] == 1
     assert result['cause'].startswith('insufficient coverage')
     assert result['accepted_parameters'] is None and result['SNR_A'] is None
+    if gap == 'scan-strip':
+        planted_core = (r <= scene.fixed.beam / 2) & scene.disk & support
+        assert strip_control_passed(result, np.count_nonzero(planted_core))
+
+
+@pytest.fixture
+def displaced_strip_guard():
+    return dict(status='failed', accepted=False, complete=True, optimizer_calls=1,
+                cause='centroid outside expected-source 20 arcsec disk',
+                accepted_parameters=None, accepted_centroid_tangent_arcsec=None,
+                pointing_correction=None, sigma_A=None, SNR_A=None,
+                support_check=dict(disk_pixels=1257, supported_pixels=1117),
+                diagnostic=dict(finite=True, converged=True, centroid_radius_arcsec=21.))
+
+
+def test_displaced_strip_requires_missing_reference_core(displaced_strip_guard):
+    assert strip_control_passed(displaced_strip_guard, 0)
+    assert not strip_control_passed(displaced_strip_guard, 1)
+
+
+@pytest.mark.parametrize('radius', [19., 20., np.nan, np.inf])
+def test_strip_rejection_requires_verified_out_of_disk_fit(displaced_strip_guard, radius):
+    displaced_strip_guard['diagnostic']['centroid_radius_arcsec'] = radius
+    assert not strip_control_passed(displaced_strip_guard, 0)
+
+
+@pytest.mark.parametrize('field,value', [
+    ('accepted', True), ('status', 'unavailable'), ('complete', False),
+    ('optimizer_calls', 0), ('SNR_A', 15.), ('pointing_correction', [5., 3.]),
+    ('accepted_centroid_tangent_arcsec', [5., 3.]),
+    ('cause', 'missing or invalid frozen covariance amplitude'),
+    ('cause', 'sigma does not strictly exceed 1.5 arcsec or lower width bound is active'),
+])
+def test_other_fit_outcomes_do_not_pass_strip_control(displaced_strip_guard, field, value):
+    displaced_strip_guard[field] = value
+    assert not strip_control_passed(displaced_strip_guard, 0)
+
+
+@pytest.mark.parametrize('field', ['finite', 'converged'])
+def test_strip_requires_completed_numerical_solution(displaced_strip_guard, field):
+    displaced_strip_guard['diagnostic'][field] = False
+    assert not strip_control_passed(displaced_strip_guard, 0)
 
 
 @pytest.mark.parametrize('bad_plane', ['signal', 'covariance'])
