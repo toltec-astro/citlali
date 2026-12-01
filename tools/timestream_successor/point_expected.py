@@ -1,4 +1,4 @@
-"""POINT-EXPECTED-v1: owner-selected diagnostic source guard, never a default.
+"""Expected-source Gaussian guard for POINT and its strict historical controls.
 
 Parameter order A,cx,cy,sx,sy,angle,constant; coordinates/sigmas arcsec;
 brightness and conditional amplitude uncertainty mJy/nominal beam. Fit weights
@@ -11,6 +11,7 @@ from point_admission import admit
 from point_additive import variance
 
 METHOD = 'POINT-EXPECTED-v1'
+MASKED_METHOD = 'POINT-EXPECTED-masked-support-v1'
 SIGMA_FLOOR = 1.5
 FAILURE = 'POINT fit failed: no source satisfying the expected POINT criteria was found.'
 
@@ -50,15 +51,50 @@ def snr_rejection(amplitude,sigma):
     return None if amplitude/sigma>10 else 'fitted amplitude S/N does not strictly exceed 10'
 
 
-def measure_expected(signal,support,fixed,scale,psd,*,initialize_covariance=None):
+def source_coverage(x, y, fit_mask, center, beam, header):
+    """Count geometrical and measured pixel centers in the nominal beam circle.
+
+    Az and El are native tangent offsets in arcsec. Axis ties belong to the
+    positive side. Enumerate the nominal circle on the same pixel lattice even
+    if part of it extends outside the fit disk. Only fitted pixels count as
+    measured. Quadrants are ordered (--), (+-), (-+), (++).
+    """
+    def quadrant_counts(dx, dy, region):
+        quadrant = (dx >= 0).astype(int) + 2 * (dy >= 0)
+        return np.bincount(quadrant[region], minlength=4).tolist()
+
+    cx, cy = center
+    dx, dy = x - cx, y - cy
+    distance = np.hypot(dx, dy)
+    measured = quadrant_counts(dx, dy, fit_mask & (distance <= beam))
+    core = int(np.count_nonzero(fit_mask & (distance <= beam / 2)))
+
+    # Use the original header arithmetic for subpixel and negative-Az grids.
+    def local_axis(axis, centroid):
+        degrees = header[f'CDELT{axis}']
+        ref = header[f'CRPIX{axis}']
+        nearest = int(round(centroid / (degrees * 3600) + ref - 1))
+        half = int(np.ceil(beam / abs(degrees * 3600))) + 1
+        index = np.arange(nearest - half, nearest + half + 1)
+        return (index + 1 - ref) * degrees * 3600 - centroid
+
+    local_x = local_axis(1, cx)[None, :]
+    local_y = local_axis(2, cy)[:, None]
+    total = quadrant_counts(local_x, local_y, np.hypot(local_x, local_y) <= beam)
+    return dict(quadrant_pixels=total, quadrant_supported=measured, core_supported=core)
+
+
+def measure_expected(signal,support,fixed,scale,psd,*,initialize_covariance=None,masked_support=False):
     """One attempt, fresh accepted state; ordinary rejection != unknown input.
 
     Invalid covariance/input and nonfinite numerical results are computationally
     unavailable, never completed nulls. Unexpected solver exceptions propagate.
     """
-    x,y=coordinates(signal.shape,fixed.header);roi=np.hypot(x,y)<=40
-    central=np.hypot(x,y)<=20
-    result=dict(method=METHOD,status='failed',accepted=False,complete=True,cause=None,
+    x,y=coordinates(signal.shape,fixed.header)
+    radius=np.hypot(x,y)
+    roi=radius<=40
+    central=radius<=20
+    result=dict(method=MASKED_METHOD if masked_support else METHOD,status='failed',accepted=False,complete=True,cause=None,
                 accepted_parameters=None,pointing_correction=None,
                 accepted_centroid_tangent_arcsec=None,
                 expected_origin_tangent_arcsec=[0.,0.],fit_pixels=int(roi.sum()),
@@ -71,14 +107,29 @@ def measure_expected(signal,support,fixed,scale,psd,*,initialize_covariance=None
                       message=('POINT computation unavailable.' if computational else FAILURE)+' '+cause)
         return result
 
-    if support.shape!=signal.shape or (initialize_covariance is None and scale.shape!=signal.shape):
+    if support.shape!=signal.shape or (initialize_covariance is None and np.shape(scale)!=signal.shape):
         return reject('input/covariance shape mismatch',True)
-    if np.any(roi&~(support&np.isfinite(signal))) or roi.sum()<30 or central.sum()<10:
+    if masked_support:
+        if support.dtype != np.bool_:
+            if not np.isin(support, (0, 1)).all():
+                return reject('nonbinary fit support',True)
+            support = support.astype(bool)
+        if np.any(roi & support & ~np.isfinite(signal)):
+            return reject('nonfinite signal on supported fit pixels',True)
+        disk_pixels = int(roi.sum())
+        roi = roi & support
+        central = central & roi
+        fit_pixels = int(roi.sum())
+        result.update(fit_pixels=fit_pixels,
+                      support_check=dict(disk_pixels=disk_pixels, supported_pixels=fit_pixels))
+        if 5 * fit_pixels < 4 * disk_pixels or fit_pixels < 30 or central.sum() < 10:
+            return reject('insufficient coverage in the 40 arcsec fit disk or 20 arcsec search region')
+    elif np.any(roi&~(support&np.isfinite(signal))) or roi.sum()<30 or central.sum()<10:
         return reject('incomplete or nonfinite original fit support',True)
     if initialize_covariance is None:
         if np.any(~np.isfinite(scale[roi])) or np.any(scale[roi]<=0):
             return reject('missing or invalid frozen covariance amplitude',True)
-        if psd.ndim!=2 or not np.isfinite(psd).all() or np.any(psd<0) or not psd.mean()>0 or max(signal.shape)>=min(psd.shape)/2+1:
+        if np.ndim(psd)!=2 or not np.isfinite(psd).all() or np.any(psd<0) or not psd.mean()>0 or max(signal.shape)>=min(psd.shape)/2+1:
             return reject('invalid or insufficiently padded frozen covariance spectrum',True)
     if not np.isfinite(fixed.beam) or fixed.beam<=0:return reject('invalid nominal initialization scale',True)
     ix=np.argmax(np.where(central,signal,-np.inf));background=float(np.median(signal[roi]))
@@ -97,6 +148,14 @@ def measure_expected(signal,support,fixed,scale,psd,*,initialize_covariance=None
     if not fit.success:return reject('finite optimizer nonconvergence: '+fit.message)
     cause=geometry_rejection(p,fit.active_mask)
     if cause:return reject(cause)
+    if masked_support:
+        counts = source_coverage(x, y, roi, p[1:3], fixed.beam, fixed.header)
+        result['support_check'].update(counts)
+        if counts['core_supported'] == 0:
+            return reject('insufficient coverage within half a nominal FWHM of the centroid')
+        for measured, total in zip(counts['quadrant_supported'], counts['quadrant_pixels']):
+            if total == 0 or 2 * measured < total:
+                return reject('insufficient coverage in a quadrant within one nominal FWHM of the centroid')
     if initialize_covariance is not None:
         # One M0 numerical attempt supplies mask geometry before covariance
         # exists. Complete this same fit's guard; never retry or relax it.
@@ -106,11 +165,11 @@ def measure_expected(signal,support,fixed,scale,psd,*,initialize_covariance=None
             scale,psd=initialize_covariance(p.copy())
         except ValueError as exc:
             return reject('initial covariance unavailable: '+str(exc),True)
-        if scale.shape!=signal.shape:
+        if np.shape(scale)!=signal.shape:
             return reject('initialized covariance shape mismatch',True)
     if np.any(~np.isfinite(scale[roi])) or np.any(scale[roi]<=0):
         return reject('missing or invalid frozen covariance amplitude',True)
-    if psd.ndim!=2 or not np.isfinite(psd).all() or np.any(psd<0) or not psd.mean()>0 or max(signal.shape)>=min(psd.shape)/2+1:
+    if np.ndim(psd)!=2 or not np.isfinite(psd).all() or np.any(psd<0) or not psd.mean()>0 or max(signal.shape)>=min(psd.shape)/2+1:
         return reject('invalid or insufficiently padded frozen covariance spectrum',True)
     try:
         q,info=amplitude_sensitivity(jacobian(p,x[roi],y[roi]))

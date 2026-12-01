@@ -111,7 +111,7 @@ def test_foreign_or_changed_identity_is_rejected(tmp_path, defect):
     assert not (tmp_path / 'bad').exists()
 
 
-def test_missing_source_support_stops_without_source_or_fallback(tmp_path):
+def test_source_stamp_must_fit_and_feedback_still_rejects_unsupported_contact(tmp_path):
     truncated = native_map(tmp_path / 'small', size=31)
     context, record = feedback.initialize(truncated, tmp_path / 'stopped')
     assert context is None and record['status'] == 'stopped'
@@ -127,8 +127,12 @@ def test_missing_source_support_stops_without_source_or_fallback(tmp_path):
         hdus[0].data[60, 60] = np.nan
     refresh_bundle(missing)
     record = feedback.update(missing, context, tmp_path / 'M1')
-    assert record['status'] == 'stopped' and record['guard']['status'] == 'unavailable'
-    assert record['model_path'] is None
+    assert record['guard']['status'] == 'accepted' and record['guard']['SNR_A'] > 10
+    assert record['guard']['support_check']['supported_pixels'] == 1256
+    assert record['cause'] == 'feedback candidate unavailable: candidate unsupported contact'
+    assert record['status'] == 'stopped' and record['model_path'] is None
+    measured = feedback.measure_only(missing, context)
+    assert measured['accepted_centroid_tangent_arcsec'] == record['guard']['accepted_centroid_tangent_arcsec']
 
 
 def test_candidate_guard_is_not_relaxed_and_solver_errors_propagate(tmp_path, monkeypatch):
