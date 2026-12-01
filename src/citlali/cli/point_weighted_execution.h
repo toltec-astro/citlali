@@ -109,17 +109,17 @@ WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &led
         const auto processing=s.root/"processing-scans.yaml";
         auto parsed=ledger.read_yaml(processing,binding["processing_sha256"].as<std::string>());
         processing_sha=std::move(parsed.first);scans=std::move(parsed.second);
-        published=map_selected_fields(s.root/"receipt.yaml","",{"processing_scans_sha256"});
+        published=map_selected_fields(s.root/"receipt.yaml","",{"processing_scans_sha256","window_support_sha256"});
     }
     n.processing_identity="sha256:"+processing_sha;
     const auto intervals=citlali::cli::detail::validate_point_processing_binding(published,s.input,scans,processing_sha,processing_sha,s.native_times.size(),support);
     std::map<std::pair<std::int64_t,std::int64_t>,PointSlotRange> common_ranges;
     if (support) {
-        n.rtc_support_sha=point_cal ? point_cal->learning["window_support_sha256"].as<std::string>()
-            : map_selected_fields(s.root/"learning-receipt.yaml","",{"window_support_sha256"})["window_support_sha256"].as<std::string>();
-        const auto report=ledger.read_yaml(s.root/"window-support.yaml",n.rtc_support_sha).second;
-        if (point_cal)
-            require(YAML::Dump(report)==YAML::Dump(point_cal->window_support),"PTC RTC support handoff differs");
+        const auto learning=point_cal ? point_cal->learning
+            : map_selected_fields(s.root/"learning-receipt.yaml","",{"window_support_sha256"});
+        const auto [digest,report]=citlali::cli::detail::read_acquisition_support_receipt(
+            ledger,s.root,learning,point_cal ? nullptr : &published);
+        n.rtc_support_sha=digest;
         require(report["policy"].as<std::string>()==point_window_support_policy &&
                 report["schema"].as<std::string>()=="point-science-window-support/v1" &&
                 report["roster_state"].as<std::string>()=="stable" &&

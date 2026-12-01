@@ -47,7 +47,7 @@ struct PointCalNetwork {
     std::string input_sha,receipt_sha;
     std::vector<PointCalChannel> channels;
     // Produced by this network's worker, sealed before the observation joins.
-    YAML::Node learning, apply, cal, scans, window_support;
+    YAML::Node learning, apply, cal, scans;
     std::vector<double> native_times;
     std::string processing_sha, apply_sha, generation_sha;
     unsigned rtc_export_files=0;

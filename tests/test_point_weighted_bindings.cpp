@@ -384,3 +384,73 @@ TEST(PointBandSupport, AcquisitionAndSegmentShareExactPerBandThreshold) {
     EXPECT_THROW(acquisition_network_population(1,0,{{37,"same",S::retained},{38,"same",S::retained}}),
                  std::invalid_argument);
 }
+
+TEST(PointBandSupport, ReadsSealedAcquisitionRosterForLiveAndSavedHandoffs) {
+    using namespace citlali::cli::detail;
+    namespace fs=std::filesystem;
+    const auto root=fs::temp_directory_path()/("point-window-roster-"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    struct Cleanup {fs::path root;~Cleanup(){std::error_code ec;fs::remove_all(root,ec);}} cleanup{root};
+    ASSERT_TRUE(fs::create_directory(root));
+    // Published form from 137554: the final wave has an empty block-indented list.
+    const std::string bytes=R"(schema: point-science-window-support/v1
+policy: per-band-33-percent-v1
+interval: acquisition
+observation: 137554
+subobservation: 0
+scan: 2
+network: 7
+band: 1
+input_sha256: input
+effective_config_sha256: config
+roster_state: stable
+roster:
+  - {channel: 0, detector_occurrence: 'nw7:0', state: retained}
+  - channel: 308
+    detector_occurrence: 'nw7:308'
+    state: support_excluded
+    support:
+      x:
+        lowpass: {longest_contiguous_samples: 404, windows: 0, insufficient: true}
+screening_rounds:
+  - {round: 1, newly_excluded_channels: [308]}
+  - round: 2
+    newly_excluded_channels:
+      []
+)";
+    const auto path=root/"window-support.yaml";
+    std::ofstream(path,std::ios::binary)<<bytes;
+    const auto digest=citlali::utils::sha256(bytes);
+    PointCalNetwork live;
+    live.learning["window_support_sha256"]=digest;
+    const auto saved_learning=YAML::Load("window_support_sha256: "+digest);
+    const auto terminal=YAML::Load("{window_support_sha256: "+digest+"}");
+    auto request=YAML::Load(R"({observation: 137554, subobservation: 0, scan: 2, network: 7,
+        window_support: per-band-33-percent-v1, effective_config: {sha256: config},
+        detectors: [{channel: 0}, {channel: 308}]})");
+    MapFileLedger ledger;
+    for (bool saved:{false,true}) {
+        SCOPED_TRACE(saved);
+        const auto [sha,report]=read_acquisition_support_receipt(ledger,root,
+                saved ? saved_learning : live.learning,saved ? &terminal : nullptr);
+        EXPECT_EQ(sha,digest);
+        const auto empty_wave=report["screening_rounds"][1]["newly_excluded_channels"];
+        ASSERT_TRUE(empty_wave.IsSequence());
+        EXPECT_EQ(empty_wave.size(),0u);
+        EXPECT_EQ(report["roster"][1]["support"]["x"]["lowpass"]["longest_contiguous_samples"].as<int>(),404);
+        const auto group=acquisition_support_network(report,request,"input",7);
+        EXPECT_EQ(group.counts.entering,2u);
+        EXPECT_EQ(group.counts.excluded,1u);
+        EXPECT_THROW(acquisition_support_network(report,request,"input",9),std::runtime_error);
+    }
+    const auto absent=YAML::Load("{}");
+    EXPECT_THROW(read_acquisition_support_receipt(ledger,root,absent,nullptr),std::runtime_error);
+    EXPECT_THROW(read_acquisition_support_receipt(ledger,root,saved_learning,&absent),std::runtime_error);
+    const std::string changed=bytes+"# changed after publication\n";
+    std::ofstream(path,std::ios::binary)<<changed;
+    EXPECT_THROW(read_acquisition_support_receipt(ledger,root,live.learning,nullptr),std::runtime_error);
+    EXPECT_THROW(ledger.verify(),std::runtime_error);
+    const auto substituted=YAML::Load("window_support_sha256: "+citlali::utils::sha256(changed));
+    MapFileLedger fresh;
+    EXPECT_THROW(read_acquisition_support_receipt(fresh,root,substituted,&terminal),std::runtime_error);
+}

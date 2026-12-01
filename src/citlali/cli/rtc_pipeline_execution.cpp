@@ -1202,10 +1202,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         std::string support_sha;
         write_yaml(root_output/"window-support.yaml",support_pass->receipt,&support_sha);
         receipt["window_support_sha256"]=support_sha;
-        if(point_cal) {
-          point_cal->window_support=support_pass->receipt;
+        if(point_cal)
           point_cal->learning["window_support_sha256"]=support_sha;
-        }
       }
       if(cfg["disturbance_exclusion"]) {
         require(configured && development && decision && !cfg["point_transfer_runtime_profile"] &&
@@ -1943,9 +1941,12 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     std::vector<AcquisitionSupportNetwork> populations;
     for (std::size_t i=0;i<ids.size();++i) {
       const auto &root=output_layout.network(i).root;
-      const auto expected_sha=point_cal ? point_cal->producer_networks().at(ids[i]).learning["window_support_sha256"].as<std::string>()
-          : map_selected_fields(root/"learning-receipt.yaml","",{"window_support_sha256"})["window_support_sha256"].as<std::string>();
-      const auto [digest,receipt]=receipts.read_yaml(root/"window-support.yaml",expected_sha);
+      const auto learning=point_cal ? point_cal->producer_networks().at(ids[i]).learning
+          : map_selected_fields(root/"learning-receipt.yaml","",{"window_support_sha256"});
+      YAML::Node terminal;
+      if (!point_cal) terminal=map_selected_fields(root/"receipt.yaml","",{"window_support_sha256"});
+      const auto [digest,receipt]=citlali::cli::detail::read_acquisition_support_receipt(
+          receipts,root,learning,point_cal ? nullptr : &terminal);
       require(configs[i]["window_support"] && configs[i]["window_support"].as<std::string>()==point_window_support_policy,
               "RTC support observation has a mixed or unknown policy");
       const auto n=citlali::cli::detail::acquisition_support_network(receipt,configs[i],input_digests[i],ids[i]);

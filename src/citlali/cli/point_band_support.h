@@ -1,10 +1,25 @@
 #pragma once
+#include "map_file_ledger.h"
 #include <citlali/core/pipeline/point_window_support.h>
 #include <yaml-cpp/yaml.h>
 
 namespace citlali::cli::detail {
 using pipeline::PointBandSupportNetwork;
 using pipeline::point_cal_support_shortage;
+
+// The live learning generation seals the roster digest. A saved reduction
+// additionally binds its learning declaration to the terminal receipt.
+inline std::pair<std::string,YAML::Node> read_acquisition_support_receipt(
+        MapFileLedger &ledger,const std::filesystem::path &root,const YAML::Node &learning,
+        const YAML::Node *saved_terminal) {
+    const auto path=root/"window-support.yaml";
+    const auto digest=learning["window_support_sha256"].as<std::string>("");
+    if (digest.size()!=64)
+        throw std::runtime_error("Missing or malformed acquisition support digest: "+path.string());
+    if (saved_terminal && (*saved_terminal)["window_support_sha256"].as<std::string>("")!=digest)
+        throw std::runtime_error("Acquisition support digest differs between learning and terminal receipts: "+path.string());
+    return ledger.read_yaml(path,digest);
+}
 
 inline std::string point_support_status(pipeline::BandWindowDecision decision) {
     using D=pipeline::BandWindowDecision;
