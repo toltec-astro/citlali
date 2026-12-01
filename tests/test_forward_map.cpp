@@ -384,6 +384,7 @@ void check_weighted_native_map(bool science) {
                 const auto expected=(grid.rows/2)*grid.columns+column;
                 if (available) {
                     ASSERT_TRUE(pixel);EXPECT_EQ(*pixel,expected);
+                    ASSERT_LT(expected,expected_weight.size());
                     expected_weight[expected]=1./variance;expected_signal[expected]=data(t,0);
                 }
             }
@@ -392,9 +393,18 @@ void check_weighted_native_map(bool science) {
         const auto map=ForwardMapOperator::resolve(grid,"two-native-networks",values.size(),std::move(members),{0,{}});
         const auto image=map.apply("two-native-networks",values);
         EXPECT_EQ(map.normalization(),expected_weight);
+        ASSERT_EQ(map.contributing_hits().size(),expected_weight.size());
+        std::vector<std::size_t> expected_rows;
         for (std::size_t p=0;p<expected_weight.size();++p) {
             EXPECT_EQ(map.contributing_hits()[p],expected_weight[p]>0. ? 1u : 0u);
-            if (expected_weight[p]>0.) EXPECT_DOUBLE_EQ(image.signal[p],expected_signal[p]);
+            if (expected_weight[p]>0.) expected_rows.push_back(p);
+        }
+        ASSERT_EQ(expected_rows.size(),6u);
+        ASSERT_EQ(map.output_rows(),expected_rows);
+        ASSERT_EQ(image.signal.size(),expected_rows.size());
+        for (std::size_t row=0;row<expected_rows.size();++row) {
+            const auto pixel=expected_rows[row];
+            EXPECT_DOUBLE_EQ(image.signal[row],expected_signal[pixel]) << "pixel " << pixel;
         }
     }
 }
