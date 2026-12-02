@@ -133,8 +133,9 @@ bool Beammap::choose_prior_guided_init(Eigen::Index map_index, double &init_row,
     const double col0 = static_cast<double>(omb.n_cols - 1) / 2.0;
     const double row0 = static_cast<double>(omb.n_rows - 1) / 2.0;
     const double pix_to_arcsec = RAD_TO_ASEC * omb.pixel_size_rad;
-    double derot_elev_rad = get_prior_derot_elev_rad();
-    set_prior_diag(prior_derot_elev_col, derot_elev_rad);
+    const bool native = detector_tod_uses_native_time();
+    const double reference_el = native ? std::numeric_limits<double>::quiet_NaN() : get_prior_derot_elev_rad();
+    set_prior_diag(prior_derot_elev_col, reference_el);
     const double prior_max_d2 = effective_prior_max_d2();
     const double prior_score_lambda = effective_prior_score_lambda();
 
@@ -157,6 +158,8 @@ bool Beammap::choose_prior_guided_init(Eigen::Index map_index, double &init_row,
 
     for (std::size_t i = 0; i < n_keep; ++i) {
         const auto &cand = candidates[i];
+        const double derot_elev_rad = native ? native_prior_elevation(map_index, cand.row, cand.col) : reference_el;
+        if (native && !std::isfinite(derot_elev_rad)) continue;
         double x_arcsec_raw = pix_to_arcsec * (static_cast<double>(cand.col) - col0);
         double y_arcsec_raw = pix_to_arcsec * (static_cast<double>(cand.row) - row0);
         double center_x = std::numeric_limits<double>::quiet_NaN();
@@ -186,6 +189,7 @@ bool Beammap::choose_prior_guided_init(Eigen::Index map_index, double &init_row,
         const double score = cand.snr - prior_score_lambda * min_d2;
         if (!found || score > best_score || (score == best_score && cand.snr > best_snr)) {
             found = true;
+            set_prior_diag(prior_derot_elev_col, derot_elev_rad);
             best_score = score;
             best_snr = cand.snr;
             best_d2 = min_d2;

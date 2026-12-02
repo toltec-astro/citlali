@@ -734,6 +734,11 @@ public:
     void preserve_beammap_raw_detector_offsets();
     std::vector<independent_beam::AptCrossing> native_apt_crossings;
     void record_native_apt_crossings();
+    using PriorHits = std::vector<std::pair<std::size_t,std::size_t>>;
+    std::map<int,std::vector<PriorHits>> native_prior_pixels;
+    void index_native_prior_samples();
+    double native_prior_elevation(Eigen::Index det, double row, double col) const;
+
     void write_native_apt_crossings() const;
     void populate_beammap_derotation_elevation();
     void apply_beammap_reference_offsets(

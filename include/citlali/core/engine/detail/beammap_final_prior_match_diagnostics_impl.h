@@ -96,6 +96,7 @@ void Beammap::update_final_prior_match_diagnostics() {
             citlali::config::is_altaz_map_pixel_axes(telescope.pixel_axes)) {
             double derot_elev_rad = calib.apt["derot_elev"](i);
             if (!std::isfinite(derot_elev_rad)) {
+                if (detector_tod_uses_native_time()) continue;
                 derot_elev_rad = telescope.tel_data["TelElAct"].mean();
             }
             if (!std::isfinite(derot_elev_rad)) {

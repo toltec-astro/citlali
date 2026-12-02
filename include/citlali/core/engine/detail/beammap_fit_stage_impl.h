@@ -10,6 +10,9 @@
 #include <citlali/core/pipeline/post_processing_provenance_lifecycle.h>
 #include <citlali/core/pipeline/stage_profile.h>
 
+#include <citlali/core/config/config_value.h>
+#include "beam_native_prior.inc"
+
 bool Beammap::can_use_beammap_fit_priors(bool detector_grouping) const {
     return
         citlali::pipeline::beammap_config(*this).priors.enabled &&
@@ -96,6 +99,13 @@ void Beammap::fit_beammap_maps(
     logger->info("fitting maps");
     logger->info("beammap fit diagnostics enabled");
     const bool can_use_priors = can_use_beammap_fit_priors(detector_grouping);
+    if (detector_tod_uses_native_time()) {
+        const auto &prior = citlali::pipeline::beammap_config(*this).priors;
+        if (!citlali::config::is_empty_or_null_config_value(prior.filepath) &&
+            !(can_use_priors && beammap_soft_priors_are_centered && beammap_soft_priors_are_derotated))
+            throw std::logic_error("Native BEAM expects a loaded, array-centered derotated detector prior");
+        if (can_use_priors) index_native_prior_samples();
+    }
     maybe_update_beammap_prior_frame_for_fit(can_use_priors);
 
     // Run beammap fits sequentially. This avoids allocator/covariance instability

@@ -3074,3 +3074,5 @@ TEST(BeamSparseNetwork, RejectsMissingAndDuplicateClockIds) {
 #include "beam_offset_fixture.inc"
 
 #include "apt_crossing_fixture.inc"
+
+#include "native_prior_test.inc"

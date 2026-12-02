@@ -31,6 +31,10 @@ bool Beammap::make_beammap_prior_alignment_pair(
     const double y_raw =
         RAD_TO_ASEC * omb.pixel_size_rad * (p0(map_index, 2) - (omb.n_rows - 1) / 2.0);
 
+    if (detector_tod_uses_native_time()) {
+        derot_elev_rad = native_apt_crossings.at(map_index).sample.actual_el_rad;
+        if (!std::isfinite(derot_elev_rad)) return false;
+    }
     double x_prior = std::numeric_limits<double>::quiet_NaN();
     double y_prior = std::numeric_limits<double>::quiet_NaN();
     if (!observed_to_prior_frame(array, x_raw, y_raw, derot_elev_rad,
@@ -59,7 +63,7 @@ Beammap::BeammapPriorAlignmentSamples
 Beammap::collect_beammap_prior_alignment_samples(
     const citlali::config::BeammapPriorsConfig &priors_config) {
     BeammapPriorAlignmentSamples alignment_samples;
-    const double derot_elev_rad = get_prior_derot_elev_rad();
+    const double derot_elev_rad = detector_tod_uses_native_time() ? std::numeric_limits<double>::quiet_NaN() : get_prior_derot_elev_rad();
 
     for (Eigen::Index i = 0; i < map_indices.n_maps; ++i) {
         int array = 0;

@@ -7,6 +7,10 @@ Beammap::BeammapPriorPositionCheck Beammap::beammap_prior_position_compatible(
     Eigen::Index map_index, double row, double col,
     double derot_elev_rad, double prior_max_d2) {
     BeammapPriorPositionCheck check;
+    if (detector_tod_uses_native_time()) {
+        derot_elev_rad = native_prior_elevation(map_index, row, col);
+        if (!std::isfinite(derot_elev_rad)) return check;
+    }
     const int array_int = static_cast<int>(map_indices.maps_to_arrays(map_index));
     const int nw_int = static_cast<int>(std::lround(calib.apt["nw"](map_index)));
     const double pix_to_arcsec = RAD_TO_ASEC * omb.pixel_size_rad;
@@ -34,7 +38,7 @@ bool Beammap::beammap_prior_allows_peak_switch(Eigen::Index map_index,
                                                double prev_row, double prev_col,
                                                Eigen::Index peak_row,
                                                Eigen::Index peak_col) {
-    const double derot_elev_rad = get_prior_derot_elev_rad();
+    const double derot_elev_rad = detector_tod_uses_native_time() ? std::numeric_limits<double>::quiet_NaN() : get_prior_derot_elev_rad();
     const double prior_max_d2 = effective_prior_max_d2();
 
     const auto prev_prior =

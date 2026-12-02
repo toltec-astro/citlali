@@ -26,7 +26,6 @@ void Beammap::timestream_pipeline(
         !citlali::pipeline::mapmaking_enabled(*this) ||
         citlali::pipeline::tod_output_enabled(*this) || rtcproc.run_polarization ||
         (rtcproc.run_downsample && rtcproc.downsampler.factor != 1) ||
-        !citlali::config::is_empty_or_null_config_value(citlali::pipeline::beammap_config(*this).priors.filepath) ||
         citlali::pipeline::beammap_config(*this).iteration.max_iterations != 5 ||
         citlali::pipeline::timestream_config(*this).type != citlali::config::TodType::xs)
         throw std::logic_error("Expected five-pass native naive packet BEAM with factor-one sampling and detector TOD only");
