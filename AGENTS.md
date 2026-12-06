@@ -184,6 +184,11 @@ package index, but contract work does not silently edit the application tree.
 
 ## Working Protocol
 
+- When adding or revisiting a quality cut in POINT, SCIENCE or BEAM, follow
+  [Qualifying scientific checks on archive observations](doc/REDUCTION_ROBUSTNESS.md).
+  Run a proposed scientific veto in reporting mode first. Track useful products
+  lost as well as bad products caught, and trace each exclusion to the stage
+  that made it. Integrity failures still stop the affected calculation.
 - Use the [incremental builder](spack/README.md#incremental-development-builds)
   by default for all development modes, including Unity qualification retries.
 - Keep verbose mode and all optional high-volume diagnostic output off by
