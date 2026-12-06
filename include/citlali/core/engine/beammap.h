@@ -3848,9 +3848,9 @@ void Beammap::run_loop(KidsProc &kidsproc, RawObs &rawobs) {
                 add_netcdf_var<std::string>(fo, "OBSGOAL", telescope.obs_goal);
                 add_netcdf_var<std::string>(fo, "TYPE", tod_type);
                 add_netcdf_var<std::string>(fo, "PIPELINE", "CITLALI");
-                add_netcdf_var<std::string>(fo, "VERSION", CITLALI_GIT_VERSION);
-                add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_GIT_VERSION);
-                add_netcdf_var<std::string>(fo, "TULA", TULA_GIT_VERSION);
+                add_netcdf_var<std::string>(fo, "VERSION", CITLALI_VERSION);
+                add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_VERSION);
+                add_netcdf_var<std::string>(fo, "TULA", TULA_VERSION);
                 add_netcdf_var(fo, "SourceRa", telescope.tel_header["Header.Source.Ra"](0));
                 add_netcdf_var(fo, "SourceDec", telescope.tel_header["Header.Source.Dec"](0));
                 add_netcdf_var(fo, "PTC_SAMPRATE", processed_time_chunk_fs_hz());

@@ -6,6 +6,7 @@
 
 #include <tula/eigen.h>
 
+#include <citlali/deployment.h>
 #include <citlali/core/utils/pointing.h>
 #include <tula/algorithm/mlinterp/mlinterp.hpp>
 
@@ -1651,11 +1652,28 @@ void TimeOrderedDataProc<EngineType>::make_index_file(std::string filepath) {
     // datetime when file is created
     node["date"].push_back(engine_utils::current_date_time());
     // citlali version
-    node["citlali_version"].push_back(CITLALI_GIT_VERSION);
+    node["citlali_version"].push_back(CITLALI_VERSION);
     // kids version
-    node["kids_version"].push_back(KIDSCPP_GIT_VERSION);
+    node["kids_version"].push_back(KIDSCPP_VERSION);
     // tula version
-    node["tula_version"].push_back(TULA_GIT_VERSION);
+    node["tula_version"].push_back(TULA_VERSION);
+    node["provenance/citlali_revision"].push_back(
+        std::string{citlali::build::git_revision});
+    node["provenance/citlali_git_state"].push_back(
+        std::string{citlali::build::git_state});
+    node["provenance/kidscpp_revision"].push_back(
+        std::string{kids::build::git_revision});
+    node["provenance/tula_revision"].push_back(
+        std::string{tula::build::git_revision});
+    node["provenance/compiler"].push_back(
+        std::string{citlali::build::compiler});
+    node["provenance/cxx_standard"].push_back(citlali::build::cxx_standard);
+    node["provenance/dag_hash"].push_back(
+        std::string{citlali::build::dag_hash});
+    node["provenance/preset"].push_back(
+        citlali::deployment::preset());
+    node["provenance/lock_sha256"].push_back(
+        citlali::deployment::lock_sha256());
 
     // call make_index_file recursively if current object is directory
     for (const auto & entry : sorted_by_name) {

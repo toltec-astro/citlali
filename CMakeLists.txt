@@ -1,149 +1,212 @@
-cmake_minimum_required(VERSION 3.20)
-project(citlali
-    DESCRIPTION
-        "TolTEC data reduction pipeline engine"
-    HOMEPAGE_URL
-        "https://toltec-astro.github.io/citlali"
-    )
+cmake_minimum_required(VERSION 3.25)
 
-# Fetch kidscpp, which fetches tula
-include(FetchContent)
-FetchContent_Declare(
-  kidscpp
-  GIT_REPOSITORY https://github.com/toltec-astro/kidscpp.git
-  GIT_TAG        "v1.x"
+project(
+    citlali
+    VERSION 4.2.0
+    DESCRIPTION "TolTEC data reduction pipeline engine"
+    HOMEPAGE_URL "https://toltec-astro.github.io/citlali"
+    LANGUAGES CXX
 )
-FetchContent_MakeAvailable(kidscpp)
 
-# Add the tula cmake modules
-set(CMAKE_MODULE_PATH "${CMAKE_BINARY_DIR}/" ${CMAKE_MODULE_PATH})
-set(CMAKE_MODULE_PATH "${tula_SOURCE_DIR}/tula_cmake/cmake" ${CMAKE_MODULE_PATH})
-include(common_settings)
+include(CTest)
+include(GNUInstallDirs)
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-# Check if this project is embedded as sub project.
-if(NOT DEFINED CITLALI_STANDALONE)
-    if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-        set(CITLALI_STANDALONE ON)
-    else()
-        set(CITLALI_STANDALONE OFF)
-    endif()
+option(CITLALI_ENABLE_OPENMP "Build with OpenMP parallelism" ON)
+set(CITLALI_HAS_OPENMP "${CITLALI_ENABLE_OPENMP}")
+include(CMakeDependentOption)
+cmake_dependent_option(
+    CITLALI_USE_WIENER_FILTER_OMP
+    "Use the OpenMP Wiener filter implementation"
+    ON "CITLALI_ENABLE_OPENMP" OFF
+)
+
+find_package(TulaCMake 3 CONFIG REQUIRED)
+find_package(kidscpp 3.1 CONFIG REQUIRED)
+find_package(
+    tula 3.1 CONFIG REQUIRED
+    COMPONENTS
+        core
+        logging
+        yaml
+        ecsv
+        eigen
+        netcdf
+        enum
+        cli
+        perflibs
+        grppi
+)
+find_package(Ceres 2.2 CONFIG REQUIRED)
+find_package(Boost 1.83 CONFIG REQUIRED)
+find_package(spectra 1.0 CONFIG REQUIRED)
+find_package(TulaCcfits 1 CONFIG REQUIRED)
+if(CITLALI_ENABLE_OPENMP AND NOT tula_OPENMP_ENABLED)
+    message(FATAL_ERROR
+        "Citlali requires OpenMP, but tula was built without it")
+elseif(NOT CITLALI_ENABLE_OPENMP AND tula_OPENMP_ENABLED)
+    message(FATAL_ERROR
+        "Citlali disables OpenMP, but tula was built with it")
 endif()
-
-# Add dependencies
-set(dep_libs kids::kids)
-
-include(Spectra)
-set(dep_libs ${dep_libs} tula::Spectra)
-
-include(Boost)
-set(dep_libs ${dep_libs} tula::Boost)
-
-include(CCfits)
-set(dep_libs ${dep_libs} tula::CCfits)
-
-#include(Matplotlibcpp)
-#set(dep_libs ${dep_libs} tula::Matplotlibcpp)
-
-include(FFTW)
-set(dep_libs ${dep_libs} tula::FFTW)
-
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
+find_package(FFTW3Threads REQUIRED)
 find_package(ZLIB REQUIRED)
-if(TARGET ZLIB::ZLIB)
-    set(dep_libs ${dep_libs} ZLIB::ZLIB)
-else()
-    set(dep_libs ${dep_libs} ${ZLIB_LIBRARIES})
-endif()
+find_package(HDF5 REQUIRED COMPONENTS C)
 
-find_package(HDF5 REQUIRED COMPONENTS C HL)
-if(TARGET hdf5::hdf5-shared AND TARGET hdf5::hdf5_hl-shared)
-    set(dep_libs ${dep_libs} hdf5::hdf5-shared hdf5::hdf5_hl-shared)
-elseif(TARGET hdf5-shared AND TARGET hdf5_hl-shared)
-    set(dep_libs ${dep_libs} hdf5-shared hdf5_hl-shared)
-else()
-    set(dep_libs ${dep_libs} ${HDF5_LIBRARIES})
-endif()
+add_library(citlali_config INTERFACE)
+add_library(citlali::config ALIAS citlali_config)
+set_target_properties(citlali_config PROPERTIES EXPORT_NAME config)
+tula_cmake_generate_config_header(
+    TARGET citlali_config
+    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/include/citlali/config.h.in"
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/citlali/config.h"
+    BUILD_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated"
+)
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/config.yaml"
+     CITLALI_DEFAULT_CONFIG_CONTENT)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/default_config.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/citlali/default_config.h"
+    @ONLY
+)
 
 add_library(citlali STATIC)
-target_sources(citlali
-    PRIVATE
-    #"src/citlali/core/engine/todproc.cpp"
-    #"src/citlali/core/engine/kidsproc.cpp"
-    "src/citlali/core/engine/calib.cpp"
-    "src/citlali/core/engine/telescope.cpp"
-    #"src/citlali/core/engine/engine.cpp"
-    "src/citlali/core/utils/gauss_models.cpp"
-    "src/citlali/core/timestream/ptc/sensitivity.cpp"
-    "src/citlali/core/mapmaking/map.cpp"
-    #"src/citlali/core/mapmaking/wiener_filter.cpp"
-    #"src/citlali/core/engine/lali.cpp"
-    #"src/citlali/core/engine/pointing.cpp"
-    #"src/citlali/core/engine/beammap.cpp"
-    )
-target_include_directories(citlali PUBLIC "include")
-target_link_libraries(citlali PUBLIC ${dep_libs})
-
-option(CITLALI_USE_WIENER_FILTER_OMP "Use OpenMP Wiener filter implementation" OFF)
-if (CITLALI_USE_WIENER_FILTER_OMP)
-    target_compile_definitions(citlali PUBLIC CITLALI_USE_WIENER_FILTER_OMP=1)
-    find_package(OpenMP)
-    if (OpenMP_CXX_FOUND)
-        target_link_libraries(citlali PUBLIC OpenMP::OpenMP_CXX)
-    else()
-        message(WARNING "OpenMP not found; Wiener filter OMP path will compile without OpenMP parallelization.")
-    endif()
-endif()
 add_library(citlali::citlali ALIAS citlali)
-
-## optional targets
-option(CITLALI_BUILD_CLI "Build CLI" ON)
-if (CITLALI_BUILD_CLI)
-
-    set(dep_libs citlali::citlali)
-
-    include(Clipp)
-    set(dep_libs ${dep_libs} tula::Clipp)
-
-    add_executable(citlali_cli)
-    target_sources(citlali_cli
-        PRIVATE
-            "src/citlali/cli/main.cpp"
-            )
-    target_link_libraries(citlali_cli PRIVATE ${dep_libs})
-    target_include_directories(citlali_cli PUBLIC "include")
-    set_property(TARGET citlali_cli PROPERTY RULE_LAUNCH_COMPILE "\"${CMAKE_COMMAND}\" -E time")
-    set_property(TARGET citlali_cli PROPERTY OUTPUT_NAME citlali)
-endif()
-
-if (CITLALI_STANDALONE)
-    # Tests, examples, and docs
-    option(CITLALI_BUILD_TESTS "Build tests" ON)
-    if (CITLALI_BUILD_TESTS)
-        add_subdirectory(tests)
-    endif()
-
-    option(CITLALI_BUILD_EXAMPLES "Build example programs" OFF)
-    if (CITLALI_BUILD_EXAMPLES)
-        add_subdirectory(examples)
-    endif()
-
-    option(CITLALI_BUILD_DOC "Build docs" OFF)
-    if (CITLALI_BUILD_DOC)
-        include(docxgen_target)
-    endif()
-endif()
-
-# Create concfig headers
-generate_gitversion_header(${PROJECT_NAME})
-generate_config_header(${PROJECT_NAME})
-
-# create default citlali config file header
-set(citlali_data_dir ${CMAKE_CURRENT_LIST_DIR}/data)
-get_config_header_output_dir(output_dir citlali)
-set(output_path ${output_dir}/default_config.h)
-verbose_message("Generate default config header ${output_path}")
-file(READ ${citlali_data_dir}/config.yaml CITLALI_DEFAULT_CONFIG_CONTENT)
-configure_file(${citlali_data_dir}/default_config.h.in ${output_path} @ONLY)
-add_custom_target(default_config_header_citlali DEPENDS
-    ${output_path}
+set_target_properties(citlali PROPERTIES EXPORT_NAME citlali)
+tula_cmake_target_defaults(TARGET citlali)
+set(CITLALI_PACKAGE_SPEC "" CACHE STRING "Concrete Spack package spec")
+set(CITLALI_DAG_HASH "" CACHE STRING "Concrete Spack dependency DAG hash")
+tula_cmake_generate_version_header(
+    TARGET citlali
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/citlali/version.h"
+    BUILD_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    NAMESPACE "citlali::build"
+    VERSION "${PROJECT_VERSION}"
+    SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
+    PACKAGE_SPEC "${CITLALI_PACKAGE_SPEC}"
+    DAG_HASH "${CITLALI_DAG_HASH}"
 )
-add_dependencies(citlali default_config_header_citlali)
+target_sources(
+    citlali
+    PRIVATE
+        src/citlali/core/engine/calib.cpp
+        src/citlali/core/engine/telescope.cpp
+        src/citlali/core/mapmaking/map.cpp
+        src/citlali/core/timestream/ptc/sensitivity.cpp
+        src/citlali/core/utils/gauss_models.cpp
+)
+target_include_directories(
+    citlali
+    PUBLIC
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+)
+target_link_libraries(
+    citlali
+    PUBLIC
+        kids::kids
+        Ceres::ceres
+        tula::core
+        tula::logging
+        tula::yaml
+        tula::ecsv
+        tula::eigen
+        tula::netcdf
+        tula::enum
+        tula::perflibs
+        tula::grppi
+        Spectra::Spectra
+        Boost::headers
+        PkgConfig::FFTW3
+        FFTW3::Threads
+        tula_deps::ccfits
+        ZLIB::ZLIB
+        HDF5::HDF5
+        citlali::config
+)
+if(CITLALI_USE_WIENER_FILTER_OMP)
+    target_compile_definitions(citlali PUBLIC CITLALI_USE_WIENER_FILTER_OMP=1)
+endif()
+# Keep trace and debug logging available, as in the Conan build (LOGLEVEL=Debug).
+target_compile_definitions(citlali PUBLIC LOGLEVEL=Debug)
+
+option(CITLALI_BUILD_CLI "Build the Citlali data-reduction CLI" ON)
+if(CITLALI_BUILD_CLI)
+    add_executable(citlali_cli src/citlali/cli/main.cpp)
+    set_target_properties(citlali_cli PROPERTIES OUTPUT_NAME citlali)
+    tula_cmake_target_defaults(TARGET citlali_cli)
+    target_link_libraries(
+        citlali_cli
+        PRIVATE
+            citlali::citlali
+            tula::cli
+    )
+    install(TARGETS citlali_cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
+
+install(
+    DIRECTORY include/
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+    PATTERN "config.h.in" EXCLUDE
+)
+install(
+    FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/citlali/config.h"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/citlali/default_config.h"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/citlali/version.h"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/citlali"
+)
+install(
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindFFTW3Threads.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/citlali"
+)
+tula_cmake_install_package(
+    PACKAGE citlali
+    EXPORT citlaliTargets
+    NAMESPACE citlali::
+    VERSION "${PROJECT_VERSION}"
+    TARGETS citlali citlali_config
+    CONFIG_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/citlaliConfig.cmake.in"
+)
+
+option(
+    CITLALI_BUILD_TESTS
+    "Build and run Citlali behavior and CLI tests"
+    "${PROJECT_IS_TOP_LEVEL}"
+)
+if(CITLALI_BUILD_TESTS)
+    set(
+        TOLTECA_TEST_DATA_ROOT
+        ""
+        CACHE PATH
+        "Path to the tolteca_test_data checkout used by real NetCDF tests"
+    )
+    if(NOT TOLTECA_TEST_DATA_ROOT)
+        set(_tolteca_test_data_candidate
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tolteca_test_data")
+        if(IS_DIRECTORY "${_tolteca_test_data_candidate}")
+            cmake_path(
+                ABSOLUTE_PATH _tolteca_test_data_candidate
+                NORMALIZE
+                OUTPUT_VARIABLE TOLTECA_TEST_DATA_ROOT
+            )
+        endif()
+    endif()
+    string(
+        CONCAT _citlali_real_fixture
+        "${TOLTECA_TEST_DATA_ROOT}/data_lmt/toltec/ics/toltec0/"
+        "toltec0_018230_111_0000_2024_05_20_13_40_08_timestream.nc"
+    )
+    if(EXISTS "${_citlali_real_fixture}")
+        set(CITLALI_HAS_REAL_TEST_DATA 1)
+    else()
+        set(CITLALI_HAS_REAL_TEST_DATA 0)
+        message(
+            STATUS
+            "(citlali) real reader/solver test disabled: fixture not found"
+        )
+    endif()
+    add_subdirectory(tests)
+endif()

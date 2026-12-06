@@ -1,5 +1,9 @@
-/build_*/
-/build/
+build_*/
+build-*/
+build-*
+build/
+**/build/
+**/CMakeUserPresets.json
 .DS_Store
 __pycache__/
 *.py[cod]

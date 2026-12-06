@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <omp.h>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -21,15 +20,14 @@
 
 #include <Eigen/Core>
 
-#include <citlali_config/config.h>
-#include <citlali_config/gitversion.h>
-#include <citlali_config/default_config.h>
+#include <citlali/config.h>
+#include <citlali/default_config.h>
+#include <citlali/deployment.h>
+#include <kids/config.h>
 #include <kids/core/kidsdata.h>
-#include <kids/sweep/fitter.h>
 #include <kids/timestream/solver.h>
-#include <kids/toltec/toltec.h>
-#include <kidscpp_config/gitversion.h>
-#include <tula_config/gitversion.h>
+#include <kids/toltec/timestream.h>
+#include <tula/config.h>
 #include <tula/cli.h>
 #include <tula/config/core.h>
 #include <tula/config/flatconfig.h>
@@ -4017,9 +4015,26 @@ void Engine::add_tod_header(map_buffer_t &mb) {
         add_netcdf_var(fo, "HWPR", calib.run_hwpr);
         add_netcdf_var<std::string>(fo, "TELESCOP", "LMT");
         add_netcdf_var<std::string>(fo, "PIPELINE", "CITLALI");
-        add_netcdf_var<std::string>(fo, "VERSION", CITLALI_GIT_VERSION);
-        add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_GIT_VERSION);
-        add_netcdf_var<std::string>(fo, "TULA", TULA_GIT_VERSION);
+        add_netcdf_var<std::string>(fo, "VERSION", CITLALI_VERSION);
+        add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_VERSION);
+        add_netcdf_var<std::string>(fo, "TULA", TULA_VERSION);
+        add_netcdf_var<std::string>(
+            fo, "CITLALI_REVISION", std::string{citlali::build::git_revision});
+        add_netcdf_var<std::string>(
+            fo, "CITLALI_GIT_STATE", std::string{citlali::build::git_state});
+        add_netcdf_var<std::string>(
+            fo, "KIDSCPP_REVISION", std::string{kids::build::git_revision});
+        add_netcdf_var<std::string>(
+            fo, "TULA_REVISION", std::string{tula::build::git_revision});
+        add_netcdf_var<std::string>(
+            fo, "BUILD_COMPILER", std::string{citlali::build::compiler});
+        add_netcdf_var(fo, "CXX_STANDARD", citlali::build::cxx_standard);
+        add_netcdf_var<std::string>(
+            fo, "SPACK_DAG_HASH", std::string{citlali::build::dag_hash});
+        add_netcdf_var<std::string>(
+            fo, "DEPLOY_PRESET", citlali::deployment::preset());
+        add_netcdf_var<std::string>(
+            fo, "SPACK_LOCK_SHA256", citlali::deployment::lock_sha256());
         add_netcdf_var<std::string>(fo, "PROJID", telescope.project_id);
         add_netcdf_var<std::string>(fo, "GOAL", redu_type);
         add_netcdf_var<std::string>(fo, "OBSGOAL", telescope.obs_goal);
@@ -5568,8 +5583,8 @@ void Engine::write_chunk_summary(TCData<tc_t, Eigen::MatrixXd> &in) {
     f.open (obsnum_dir_name+"/logs/" + filename + ".log");
 
     f << "Summary file for scan " << in.index.data << "\n";
-    f << "-Citlali version: " << CITLALI_GIT_VERSION << "\n";
-    f << "-Kidscpp version: " << KIDSCPP_GIT_VERSION << "\n";
+    f << "-Citlali version: " << CITLALI_VERSION << "\n";
+    f << "-Kidscpp version: " << KIDSCPP_VERSION << "\n";
     f << "-Time of time chunk creation: " + in.creation_time + "\n";
     f << "-Time of file writing: " << engine_utils::current_date_time() << "\n";
 
@@ -5639,8 +5654,8 @@ void Engine::write_map_summary(map_buffer_t &mb) {
     f.open (obsnum_dir_name+"/logs/" + filename + ".log");
 
     f << "Summary file for maps\n";
-    f << "-Citlali version: " << CITLALI_GIT_VERSION << "\n";
-    f << "-Kidscpp version: " << KIDSCPP_GIT_VERSION << "\n";
+    f << "-Citlali version: " << CITLALI_VERSION << "\n";
+    f << "-Kidscpp version: " << KIDSCPP_VERSION << "\n";
     f << "-Time of file writing: " << engine_utils::current_date_time() << "\n";
 
     f << "-Reduction type: " << redu_type << "\n";
@@ -6000,11 +6015,23 @@ void Engine::add_phdu(fits_io_type &fits_io, map_buffer_t &mb, Eigen::Index i) {
     // add pipeline
     fits_io->at(i).pfits->pHDU().addKey("PIPELINE", "CITLALI", "Redu pipeline");
     // add citlali version
-    fits_io->at(i).pfits->pHDU().addKey("VERSION", CITLALI_GIT_VERSION, "CITLALI_GIT_VERSION");
+    fits_io->at(i).pfits->pHDU().addKey("VERSION", CITLALI_VERSION, "CITLALI_VERSION");
     // add kids version
-    fits_io->at(i).pfits->pHDU().addKey("KIDS", KIDSCPP_GIT_VERSION, "KIDSCPP_GIT_VERSION");
+    fits_io->at(i).pfits->pHDU().addKey("KIDS", KIDSCPP_VERSION, "KIDSCPP_VERSION");
     // add kids version
-    fits_io->at(i).pfits->pHDU().addKey("TULA", TULA_GIT_VERSION, "TULA_GIT_VERSION");
+    fits_io->at(i).pfits->pHDU().addKey("TULA", TULA_VERSION, "TULA_VERSION");
+    fits_io->at(i).pfits->pHDU().addKey(
+        "CITREV", std::string{citlali::build::git_revision}, "Citlali Git revision");
+    fits_io->at(i).pfits->pHDU().addKey(
+        "CITSTATE", std::string{citlali::build::git_state}, "Citlali Git state");
+    fits_io->at(i).pfits->pHDU().addKey(
+        "KIDSREV", std::string{kids::build::git_revision}, "Kidscpp Git revision");
+    fits_io->at(i).pfits->pHDU().addKey(
+        "TULAREV", std::string{tula::build::git_revision}, "Tula Git revision");
+    fits_io->at(i).pfits->pHDU().addKey(
+        "DAGHASH", std::string{citlali::build::dag_hash}, "Spack DAG hash");
+    fits_io->at(i).pfits->pHDU().addKey(
+        "LOCKSHA", citlali::deployment::lock_sha256(), "Spack lock SHA-256");
     // project id
     fits_io->at(i).pfits->pHDU().addKey("PROJID", telescope.project_id, "Project ID");
     // add redu type
@@ -8065,9 +8092,9 @@ void Engine::create_ptcdiag_file() {
     add_netcdf_var<std::string>(fo, "INSTRUME", "TolTEC");
     add_netcdf_var<std::string>(fo, "TELESCOP", "LMT");
     add_netcdf_var<std::string>(fo, "PIPELINE", "CITLALI");
-    add_netcdf_var<std::string>(fo, "VERSION", CITLALI_GIT_VERSION);
-    add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_GIT_VERSION);
-    add_netcdf_var<std::string>(fo, "TULA", TULA_GIT_VERSION);
+    add_netcdf_var<std::string>(fo, "VERSION", CITLALI_VERSION);
+    add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_VERSION);
+    add_netcdf_var<std::string>(fo, "TULA", TULA_VERSION);
     add_netcdf_var<std::string>(fo, "PROJID", telescope.project_id);
     add_netcdf_var<std::string>(fo, "GOAL", redu_type);
     add_netcdf_var<std::string>(fo, "OBSGOAL", telescope.obs_goal);
@@ -8560,9 +8587,9 @@ void Engine::create_rtcdiag_file() {
     add_netcdf_var<std::string>(fo, "INSTRUME", "TolTEC");
     add_netcdf_var<std::string>(fo, "TELESCOP", "LMT");
     add_netcdf_var<std::string>(fo, "PIPELINE", "CITLALI");
-    add_netcdf_var<std::string>(fo, "VERSION", CITLALI_GIT_VERSION);
-    add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_GIT_VERSION);
-    add_netcdf_var<std::string>(fo, "TULA", TULA_GIT_VERSION);
+    add_netcdf_var<std::string>(fo, "VERSION", CITLALI_VERSION);
+    add_netcdf_var<std::string>(fo, "KIDS", KIDSCPP_VERSION);
+    add_netcdf_var<std::string>(fo, "TULA", TULA_VERSION);
     add_netcdf_var<std::string>(fo, "PROJID", telescope.project_id);
     add_netcdf_var<std::string>(fo, "GOAL", redu_type);
     add_netcdf_var<std::string>(fo, "OBSGOAL", telescope.obs_goal);

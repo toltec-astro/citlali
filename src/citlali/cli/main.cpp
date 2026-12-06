@@ -1,12 +1,11 @@
-#include <citlali_config/config.h>
-#include <citlali_config/gitversion.h>
-#include <citlali_config/default_config.h>
+#include <citlali/config.h>
+#include <citlali/default_config.h>
+#include <citlali/deployment.h>
+#include <kids/config.h>
 #include <kids/core/kidsdata.h>
-#include <kids/sweep/fitter.h>
 #include <kids/timestream/solver.h>
-#include <kids/toltec/toltec.h>
-#include <kidscpp_config/gitversion.h>
-#include <tula_config/gitversion.h>
+#include <kids/toltec/timestream.h>
+#include <tula/config.h>
 #include <tula/cli.h>
 #include <tula/config/core.h>
 #include <tula/config/flatconfig.h>
@@ -21,7 +20,9 @@
 
 #include <cstdlib>
 #include <cmath>
+#if CITLALI_HAS_OPENMP
 #include <omp.h>
+#endif
 #include <regex>
 #include <tuple>
 
@@ -112,10 +113,10 @@ auto parse_args(int argc, char *argv[]) {
     using namespace tula::cli::clipp_builder;
 
     // some of the option specs
-    auto ver_str =
-        fmt::format("{} ({})", CITLALI_GIT_VERSION, CITLALI_BUILD_TIMESTAMP);
-    auto kids_ver_str = fmt::format("kids {} ({})", KIDSCPP_GIT_VERSION,
-                                    KIDSCPP_BUILD_TIMESTAMP);
+    // tolteca v1 parses the first line as `<version> (<timestamp>)`.
+    auto ver_str = fmt::format(
+        "{} ({})", CITLALI_VERSION, citlali::build::git_revision);
+    auto kids_ver_str = fmt::format("kids {}", KIDSCPP_VERSION);
     constexpr auto level_names = tula::logging::active_level_names;
     auto default_level_name = []() {
         auto v = spdlog::level::info;
@@ -129,8 +130,8 @@ auto parse_args(int argc, char *argv[]) {
     auto parse = config_parser<rc_t, tula::config::FlatConfig>{};
     auto screen = tula::cli::screen{
     // =======================================================================
-                      "citlali" , CITLALI_PROJECT_NAME, ver_str,
-                                  CITLALI_PROJECT_DESCRIPTION};
+                      "citlali" , "citlali", ver_str,
+                                  "TolTEC data reduction pipeline engine"};
     auto [cli, rc, cc] = parse([&](auto &r, auto &c) { return (
     // rc -- runtime config
     // cc -- cli config
@@ -157,8 +158,31 @@ auto parse_args(int argc, char *argv[]) {
         std::exit(EXIT_SUCCESS);
     } else if (cc.get_typed<bool>("version")) {
         screen.version();
-        // also print the kids version
         fmt::print("{}\n", kids_ver_str);
+        fmt::print("tula {}\n", TULA_VERSION);
+        fmt::print(
+            "source={} ({}) compiler={} c++{}\n"
+            "spec={}\n"
+            "dag={}\n"
+            "preset={}\n"
+            "lock={}\n",
+            citlali::build::git_revision,
+            citlali::build::git_state,
+            citlali::build::compiler,
+            citlali::build::cxx_standard,
+            citlali::build::package_spec,
+            citlali::build::dag_hash,
+            citlali::deployment::preset(),
+            citlali::deployment::lock_sha256());
+        fmt::print(
+            "kidscpp-source={} ({}) dag={}\n"
+            "tula-source={} ({}) dag={}\n",
+            kids::build::git_revision,
+            kids::build::git_state,
+            kids::build::dag_hash,
+            tula::build::git_revision,
+            tula::build::git_state,
+            tula::build::dag_hash);
         std::exit(EXIT_SUCCESS);
     }
     {
@@ -175,8 +199,6 @@ auto parse_args(int argc, char *argv[]) {
 // @brief Run citlali reduction.
 /// @param rc The runtime config.
 int run(const rc_t &rc) {
-    using kids::KidsData;
-    using kids::KidsDataKind;
     using tula::logging::timeit;
 
 #if CITLALI_HAS_HDF5
@@ -220,7 +242,9 @@ int run(const rc_t &rc) {
 
     install_abort_backtrace_handler();
 
-    logger->info("use KIDs data spec: {}", predefs::kidsdata::name);
+    logger->info(
+        "use KIDs data spec: {}",
+        kids::toltec::raw_timestream_spec);
 
     std::vector<std::string> config_filepaths;
 
@@ -356,7 +380,9 @@ int run(const rc_t &rc) {
                 }
 
                 // set omp parallelization explicitly
+#if CITLALI_HAS_OPENMP
                 omp_set_num_threads(todproc.engine().n_threads);
+#endif
                 // disable eigen underlying parallelization
                 Eigen::setNbThreads(1);
 
@@ -1235,7 +1261,7 @@ int main(int argc, char *argv[]) {
         clipp::option("--dump_config").call([&exit_dump_config] () {
             auto preamble = fmt::format(
                 "# Default config.yaml of Citlali {} ({})",
-                CITLALI_GIT_VERSION, CITLALI_BUILD_TIMESTAMP
+                CITLALI_VERSION, "configured build"
                 );
             fmt::print("{}\n{}", preamble, citlali::citlali_default_config_content);
             exit_dump_config = true;

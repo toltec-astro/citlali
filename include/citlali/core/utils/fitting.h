@@ -298,14 +298,14 @@ auto mapFitter::ceres_fit(const Model &model,
         sspv.push_back(limits.rows()-1);
         // mark parameter as constant
         if (sspv.size() > 0 ){
-            logger->debug("ceres_fit checkpoint: SubsetParameterization start constant_index={}", sspv.front());
+            logger->debug("ceres_fit checkpoint: SubsetManifold start constant_index={}", sspv.front());
             flush_logger();
-            ceres::SubsetParameterization *pcssp
-                    = new ceres::SubsetParameterization(limits.rows(), sspv);
-            logger->debug("ceres_fit checkpoint: SubsetParameterization constructed ptr={}", static_cast<const void*>(pcssp));
+            auto *subset =
+                new ceres::SubsetManifold(limits.rows(), sspv);
+            logger->debug("ceres_fit checkpoint: SubsetManifold constructed ptr={}", static_cast<const void*>(subset));
             flush_logger();
-            problem.SetParameterization(params.data(), pcssp);
-            logger->debug("ceres_fit angle fixed via subset parameterization");
+            problem.SetManifold(params.data(), subset);
+            logger->debug("ceres_fit angle fixed via subset manifold");
             flush_logger();
         }
     }
