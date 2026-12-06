@@ -18,8 +18,7 @@ class Citlali(CMakePackage):
     homepage = "https://github.com/toltec-astro/citlali"
     git = "https://github.com/toltec-astro/citlali.git"
 
-    # Citlali 4.2 (the gw_dev line) on the Spack build; no release commit yet.
-    version("gw_dev_spack", branch="gw_dev_spack")
+    version("4.2.0", commit="18b4023b7746c15c27f95b6d69fcf2bb94649653")
 
     variant(
         "openmp",
