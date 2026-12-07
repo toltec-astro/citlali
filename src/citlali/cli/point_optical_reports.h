@@ -23,6 +23,8 @@ inline YAML::Node point_health_header(const pipeline::PointOpticalPlan &plan, co
     record["bootstrap_seed_policy"]=std::string(pipeline::PointOpticalEvidence::seed_policy);
     record["bootstrap_seed_identity"]=plan.evidence_handle()->seed_identity();
     record["min_relative_response"]=plan.min_relative_response();
+    if(plan.evidence_handle()->request().a2000_cross_band_advisory)
+        record["a2000_cross_band_advisory"]=true;
     return record;
 }
 

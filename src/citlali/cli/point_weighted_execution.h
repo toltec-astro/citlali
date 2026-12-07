@@ -4,6 +4,7 @@
 #include <citlali/core/pipeline/ptc_inverse_noise.h>
 #include <citlali/core/pipeline/ptc_empirical_map_handoff.h>
 #include <citlali/core/pipeline/val_empirical_map_handoff.h>
+#include <cstdlib>
 #include "point_native_schedule.h"
 #include "point_weighted_bindings.h"
 #include "point_band_support.h"
@@ -40,6 +41,7 @@ std::shared_ptr<const PointOpticalPlan> point_restore_health(const YAML::Node &r
         record["bootstrap_seed_policy"].as<std::string>()==std::string(PointOpticalEvidence::seed_policy) &&
         record["min_relative_response"].as<double>()==threshold,"POINT frozen health method/threshold differs");
     PointOpticalRequest request;request.min_relative_response=threshold;
+    request.a2000_cross_band_advisory=record["a2000_cross_band_advisory"].as<bool>(false);
     require(record["bin_seconds"].as<double>()==request.bin_seconds && record["confidence_level"].as<double>()==request.confidence_level &&
         record["bootstrap_samples"].as<std::size_t>()==request.bootstrap_samples,"POINT frozen uncertainty method differs");
     std::vector<PointOpticalNetworkEvidence> evidence;
@@ -441,6 +443,11 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     const std::set<std::string> fields{"schema","stage","effective_config","networks","health","cycle_index","models","verbose","weighting_control","recovery"};
     for(const auto &e:request)require(fields.contains(e.first.as<std::string>()),"weighted POINT unknown request field");
     const bool science=request["schema"].as<std::string>()=="citlali-configured-weighted-science-v1";
+    const auto* trial_env=std::getenv("POINT_A2000_TRIAL");
+    const std::string trial=trial_env ? trial_env : "";
+    require(trial.empty() || (!science && (trial=="combined" || trial=="nw11" || trial=="nw12")),
+            "Invalid POINT 2 mm trial arm or mode");
+    const int map_network=trial=="nw11" ? 11 : trial=="nw12" ? 12 : -1;
     require(science || request["schema"].as<std::string>()=="citlali-configured-weighted-point-v1","configured MAP schema differs");
     require(science || workers<=12,"POINT worker budget exceeds profile");
     require(!request["recovery"] || request["stage"].as<std::string>()=="cycle","recovery cannot change health");
@@ -500,6 +507,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         citlali::cli::detail::PointPhaseClock clock;
         PointOpticalExecutionReport health_execution;
         PointOpticalRequest health_request;health_request.min_relative_response=threshold;
+        health_request.a2000_cross_band_advisory=!trial.empty();
         citlali::cli::detail::PointPhaseClock part;
         const auto finish_part=[&](const char *name) {
             auto row=performance["health_timing"][name];
@@ -562,6 +570,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         health_sha=saved.first;health=point_restore_health(saved.second,threshold);
     }
     require(health && health->evidence_handle()->networks().size()==networks.size(),"POINT health network cohort differs");
+    require(health->evidence_handle()->request().a2000_cross_band_advisory==!trial.empty(),
+            "POINT frozen optical policy differs from map request");
     const int cycle=request["cycle_index"].as<int>();require(cycle>=0 && (cycle==0 || (cfg["feedback"]["enabled"].as<bool>() && cycle<=cfg["feedback"]["max_iters"].as<int>())),"POINT cycle outside configured budget");
     require((cycle==0 && (!request["models"] || request["models"].size()==0)) || (cycle>0 && request["models"].size()==3),"POINT feedback model set differs");
     std::string recovery_role,recovery_sha;YAML::Node recovery;
@@ -600,6 +610,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         std::vector<double> values;std::vector<mapmaking::ForwardMapMember> members;std::size_t contributors=0;
         YAML::Node plan;plan["schema"]=(science?"citlali-weighted-science-map-plan-v1":"citlali-weighted-point-map-plan-v1");plan["request_sha256"]=request_sha;plan["cycle_index"]=cycle;
         plan["frozen_health_identity"]="sha256:"+health_sha;plan["array"]=weighted_arrays[array];plan["observation"]=networks.front().saved.observation_identity;
+        if(!trial.empty() && array==2)plan["point_a2000_trial"]=trial;
         if(comparison)plan["weighting_control"]=control;
         plan["target_grid_policy"]="all science-supported original CAL coordinates, frozen before optical and noise exclusions";
         if(bracket)plan["target_grid_policy"]="explicit common centered SCIENCE grid; admitted samples must fit";
@@ -744,7 +755,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     domain.update(":slots:");for(const auto slot:segment.slots)domain.update(std::to_string(slot)+",");
                     evidence["ordered_domain_sha256"]=domain.finish();
                 }
-                if(!q->retained()) {
+                if(!q->retained() || (array==2 && map_network>=0 && s.network!=map_network)) {
                     if(comparison || injected)evidence["mapped_support_sha256"]=point_support_digest(mapped_support);
                     output.evidence=std::move(evidence);return output;
                 }

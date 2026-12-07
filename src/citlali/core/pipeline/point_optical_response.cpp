@@ -2,6 +2,8 @@
 #include <citlali/core/utils/sha256.h>
 #include <algorithm>
 #include <bit>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -127,6 +129,43 @@ PointOpticalInterval interval(const std::vector<double> &x,const std::vector<dou
     }
     out.available=true;out.reason="conditional_science_block_resampling";return out;
 }
+// Emit only the reference comparisons requested for the one-peer audit.
+// The cross-band rows use the interval that drove the existing decision.
+void audit_reference(const char *kind,const PointOpticalNetworkEvidence &network,int comparator,
+                     const std::vector<double> &reference,const std::vector<double> &response,
+                     const std::vector<Key> &keys,const PointOpticalInterval *ci) {
+    constexpr const char *bands[]={"a1100","a1400","a2000"};
+    std::size_t reference_bins=0,comparator_bins=0,paired_bins=0;
+    std::set<std::int64_t> blocks;
+    for(std::size_t i=0;i<keys.size();++i) {
+        const bool x=std::isfinite(reference[i]),y=std::isfinite(response[i]);
+        reference_bins+=x;
+        comparator_bins+=y;
+        if(x && y) {
+            ++paired_bins;
+            blocks.insert(keys[i].second);
+        }
+    }
+    const auto model=fit(reference,response,keys);
+    const bool available=ci && ci->available;
+    const char *decision="skipped_no_finite_comparator";
+    if(ci) {
+        decision=available ? (ci->lower>0 ? "positive" : "nonpositive_or_inconclusive") : "unavailable";
+    }
+    // A single stdio call serializes each row across the parallel reference workers.
+    std::fprintf(stderr,
+        "POINT_OPTICAL_AUDIT_V1 kind=%s network=%d reference_network=%d target_band=%s comparator=%s"
+        " reference_finite_bins=%zu comparator_finite_bins=%zu paired_bins=%zu paired_blocks=%zu"
+        " estimate=%.17g correlation=%.17g available=%d lower=%.17g upper=%.17g"
+        " informative_blocks=%zu resamples=%zu seed=%llu reason=%s decision=%s observation=%s\n",
+        kind,network.network,network.reference_networks.front(),bands[network.array],bands[comparator],
+        reference_bins,comparator_bins,paired_bins,blocks.size(),model.available?model.beta:NAN,
+        model.correlation,static_cast<int>(available),available?ci->lower:NAN,available?ci->upper:NAN,
+        ci?ci->informative_blocks:0,ci?ci->resamples:0,
+        ci?static_cast<unsigned long long>(ci->seed):0ULL,
+        ci?ci->reason.c_str():"no_finite_comparator",decision,network.observation_identity.c_str());
+}
+
 struct Binned {
     PtcMatrix values;
     std::vector<double> full,reference;
@@ -290,6 +329,8 @@ std::shared_ptr<const PointOpticalEvidence> PointOpticalEvidence::learn(
         array_reference[a]=combine(v,keys.size());}
     // Equal influence per peer network; no candidate detector or its own
     // readout network enters its temporal reference.
+    const auto *audit_setting=std::getenv("POINT_CROSS_BAND_AUDIT");
+    const bool audit=audit_setting && std::string_view(audit_setting)=="1";
     const auto reference_report=citlali::utils::parallel_for(input.size(),execution,[&](std::size_t n) {
         auto &f=out->networks_[n];auto &b=binned[n];std::vector<const std::vector<double>*> refs;
         std::array<std::vector<const std::vector<double>*>,2> panels;
@@ -304,21 +345,28 @@ std::shared_ptr<const PointOpticalEvidence> PointOpticalEvidence::learn(
         if(!f.reference_available){f.reference_reason="shared_reference_excitation_unavailable";return;}
         const auto shared=interval(b.reference,b.full,keys,request,1,
             seed_for(f.observation_identity+":shared-network:"+std::to_string(f.network)));
+        if(audit && refs.size()==1)
+            audit_reference("same_band_peer",f,f.array,b.reference,b.full,keys,&shared);
         if(!shared.available||shared.lower<=0){f.reference_available=false;f.reference_reason="shared_network_coupling_unavailable";return;}
         f.reference_reason="heldout_network_reference_available";
         // With just one other readout network, two panels are not independent
         // electronics. Require positive block-resampled cross-array coupling.
-        f.cross_array_required=refs.size()==1;
+        f.cross_array_required=refs.size()==1 && !(request.a2000_cross_band_advisory && f.array==2);
         if(refs.size()==1) {
             bool any=false,all=true;
             for(int a=0;a<3;++a)if(a!=f.array) {
-                if(std::none_of(array_reference[a].begin(),array_reference[a].end(),[](double x){return std::isfinite(x);}))continue;
+                if(std::none_of(array_reference[a].begin(),array_reference[a].end(),[](double x){return std::isfinite(x);})) {
+                    if(audit)audit_reference("cross_band",f,a,b.reference,array_reference[a],keys,nullptr);
+                    continue;
+                }
                 any=true;const auto ci=interval(b.reference,array_reference[a],keys,request,1,
                     seed_for(f.observation_identity+":cross-array:"+std::to_string(f.network)+":"+std::to_string(a)));
+                if(audit)audit_reference("cross_band",f,a,b.reference,array_reference[a],keys,&ci);
                 all&=ci.available&&ci.lower>0;
             }
             f.cross_array_corroborated=any&&all;
-            if(!f.cross_array_corroborated)f.reference_reason="cross_array_corroboration_unavailable";
+            if(!f.cross_array_corroborated)f.reference_reason=f.cross_array_required ?
+                "cross_array_corroboration_unavailable" : "same_band_available_cross_array_uncorroborated";
         }
         for(std::size_t d=0;d<f.detectors.size();++d) {
             std::vector<double> y(keys.size());for(std::size_t r=0;r<keys.size();++r)y[r]=b.values(r,d);
@@ -370,7 +418,7 @@ std::shared_ptr<const PointOpticalEvidence> PointOpticalEvidence::restore_verifi
            n.source_mask_identity.empty()||n.array<0||n.array>2||n.network<0||!ids.insert(n.network).second||
            n.detector_ids.empty()||n.detector_ids.size()!=n.detectors.size()||n.reference_reason.empty()||
            (n.reference_available&&(!(n.response_normalization>0)||!std::isfinite(n.response_normalization)||n.reference_networks.empty()||
-               n.cross_array_required!=(n.reference_networks.size()==1))))
+               n.cross_array_required!=(n.reference_networks.size()==1 && !(request.a2000_cross_band_advisory && n.array==2)))))
             throw std::invalid_argument("restored optical network scope or reference is inconsistent");
         std::set<int> refs;for(int p:n.reference_networks)if(p==n.network||!refs.insert(p).second)
             throw std::invalid_argument("restored optical reference includes own or duplicated network");
