@@ -805,6 +805,19 @@ reference is zero, not absolute telescope azimuth/elevation. Existing frozen
 FK5 products retain their historical identity. This does not alter CAL's
 already-published elevation, reproject a finished image, or reopen POINT runs.
 
+**Comparing offset-pointing reductions.** A POINT centroid measures the source
+relative to the focal-plane geometry supplied by that reduction's array
+property table (APT). Changing the detector offsets or their reference origin
+can move all three band centroids together. Such a shift is expected in
+offset pointing and, by itself, is compatible with a usable pointing table.
+Record the observation-matched APT and its parent beammap calibration for each
+reduction. The same beammap observation number can have several reductions
+with different detector coordinates. To interpret a centroid difference as
+an absolute pointing discrepancy, first compare on common detector geometry
+or propagate the APT coordinate differences into the observed Az/El frame.
+For a matched BEAM comparison, use the same bracketing pointing corrections
+in both reductions.
+
 The validated AltAz FITS axes are `AZOFFSET` and `ELOFFSET`. Science products
 use their recorded equatorial WCS. FITS WCS is authoritative for persisted map
 pixel-to-coordinate conversion; callers must not infer axis sign, handedness,
