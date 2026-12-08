@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     citlali
-    VERSION 4.2.0
+    VERSION 4.2.1
     DESCRIPTION "TolTEC data reduction pipeline engine"
     HOMEPAGE_URL "https://toltec-astro.github.io/citlali"
     LANGUAGES CXX
@@ -53,6 +53,25 @@ pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
 find_package(FFTW3Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(HDF5 REQUIRED COMPONENTS C)
+
+# tolteca v1 reads the first word of `citlali --version` as a revision of
+# Citlali's GitHub repository. gw_dev printed `git describe` there, from the
+# same command; "unknown" without Git, as gw_dev and TulaCMake do.
+set(CITLALI_GIT_VERSION "unknown")
+find_package(Git QUIET)
+if(Git_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" describe --tags --always --broken
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        RESULT_VARIABLE citlali_git_result
+        OUTPUT_VARIABLE citlali_git_version
+        ERROR_QUIET
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(citlali_git_result EQUAL 0)
+        set(CITLALI_GIT_VERSION "${citlali_git_version}")
+    endif()
+endif()
 
 add_library(citlali_config INTERFACE)
 add_library(citlali::config ALIAS citlali_config)

@@ -3,4 +3,5 @@
 #include <citlali/version.h>
 
 #define CITLALI_VERSION "@PROJECT_VERSION@"
+#define CITLALI_GIT_VERSION "@CITLALI_GIT_VERSION@"
 #cmakedefine01 CITLALI_HAS_OPENMP

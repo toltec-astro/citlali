@@ -34,6 +34,14 @@ if(TARGET citlali_cli)
                 "TOLTECA_CPP_PRESET=test-preset;TOLTECA_CPP_LOCK_SHA256=test-lock"
             PASS_REGULAR_EXPRESSION "preset=test-preset"
     )
+    # tolteca v1 reads the first word of this line as a Git revision.
+    add_test(NAME citlali::cli.version_revision COMMAND citlali_cli --version)
+    set_tests_properties(
+        citlali::cli.version_revision
+        PROPERTIES
+            PASS_REGULAR_EXPRESSION
+                "\n${CITLALI_GIT_VERSION} \\(${PROJECT_VERSION}\\)\n"
+    )
     add_test(NAME citlali::cli.dump_config COMMAND citlali_cli --dump_config)
     set_tests_properties(
         citlali::cli.dump_config

@@ -113,9 +113,9 @@ auto parse_args(int argc, char *argv[]) {
     using namespace tula::cli::clipp_builder;
 
     // some of the option specs
-    // tolteca v1 parses the first line as `<version> (<timestamp>)`.
-    auto ver_str = fmt::format(
-        "{} ({})", CITLALI_VERSION, citlali::build::git_revision);
+    // tolteca v1 reads the first word as a Git revision (git describe).
+    auto ver_str =
+        fmt::format("{} ({})", CITLALI_GIT_VERSION, CITLALI_VERSION);
     auto kids_ver_str = fmt::format("kids {}", KIDSCPP_VERSION);
     constexpr auto level_names = tula::logging::active_level_names;
     auto default_level_name = []() {
