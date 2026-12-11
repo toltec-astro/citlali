@@ -1,5 +1,6 @@
 #include "../src/citlali/cli/point_weighted_bindings.h"
 #include "../src/citlali/cli/point_band_support.h"
+#include "../src/citlali/cli/point_local_window.h"
 #include "../src/citlali/cli/point_observation_pass.h"
 #include "../src/citlali/cli/point_cal_handoff.h"
 #include "../src/citlali/cli/map_file_ledger.h"
@@ -453,4 +454,66 @@ screening_rounds:
     const auto substituted=YAML::Load("window_support_sha256: "+citlali::utils::sha256(changed));
     MapFileLedger fresh;
     EXPECT_THROW(read_acquisition_support_receipt(fresh,root,substituted,&terminal),std::runtime_error);
+}
+
+namespace {
+YAML::Node window_fixture(bool exhaustion) {
+    using namespace citlali::cli::detail;
+    PointBandSupportNetwork bad{8,{1,2},{}, "rtc8",{{1,{12,16}}},100.,.004};
+    PointBandSupportNetwork good{9,{7,8},{}, "rtc9",bad.scans,100.,.004};
+    auto segments=YAML::Load(R"(
+- {network: 8, scan: 1, retained_samples: 0, converged: false, window_support: {common_first: 12, common_past_last: 16, entered_channels: [1,2], excluded: []}}
+- {network: 9, scan: 1, retained_samples: 20, converged: true, mapped_windows: [[12,16,20]], window_support: {common_first: 12, common_past_last: 16, entered_channels: [7,8], excluded: []}}
+)");
+    auto s=segments[0];
+    const std::string reason=exhaustion ? "iteration-limit-not-converged" : "no-detector-with-supported-reference-noise";
+    s["stopping_reason"]=reason;
+    for(int ch:{1,2}) {
+        YAML::Node row;row["channel"]=ch;
+        if(exhaustion) {
+            row["fit_stopping_reason"]=reason;row["reference_reason"]="available";
+            row["remaining_samples"]=0;row["eligible_samples"]=20;row["map_coefficient"]=YAML::Node(YAML::NodeType::Null);
+            s["window_support"]["unclassified_failures"].push_back(row);
+        } else {
+            row["eligible_samples"]=0;row["reason"]="no-eligible-input";
+            s["window_support"]["excluded"].push_back(row);
+        }
+    }
+    return point_band_support({bad,good},segments);
+}
+}
+
+TEST(PointLocalWindow, AccountsForBothZeroOutputReasonsAndKeepsHistoricalDecision) {
+    using namespace citlali::cli::detail;
+    for(bool exhausted:{true,false}) {
+        auto r=window_fixture(exhausted);
+        const auto old=r["status"].as<std::string>();
+        EXPECT_NE(old,"pass");
+        apply_point_local_disposition(r);
+        EXPECT_EQ(r["status"].as<std::string>(),"pass");
+        EXPECT_EQ(r["historical_status"].as<std::string>(),old);
+        EXPECT_EQ(r["windows"][0]["networks"][0]["zero_weight_entrants"].as<int>(),2);
+    }
+}
+TEST(PointLocalWindow, RequiresMappedSurvivorInSameWindowAndExactFailedRoster) {
+    using namespace citlali::cli::detail;
+    auto r=window_fixture(false);
+    r["segments"][1]["mapped_windows"][0][0]=13;
+    apply_point_local_disposition(r);
+    EXPECT_NE(r["status"].as<std::string>(),"pass");
+    auto u=window_fixture(true);
+    u["segments"][0]["window_support"]["unclassified_failures"][1]["channel"]=1;
+    apply_point_local_disposition(u);
+    EXPECT_NE(u["status"].as<std::string>(),"pass");
+    auto f=window_fixture(true);
+    f["segments"][0]["stopping_reason"]="numerical-failure";
+    apply_point_local_disposition(f);
+    EXPECT_NE(f["status"].as<std::string>(),"pass");
+}
+TEST(PointLocalWindow, FragmentMembershipRetainsNativeGapsAndExclusiveUpperBound) {
+    using citlali::cli::detail::point_row_inside;
+    EXPECT_TRUE(point_row_inside(41,{40,44},{12,16},{12,14}));
+    EXPECT_FALSE(point_row_inside(42,{40,44},{12,16},{12,14}));
+    EXPECT_FALSE(point_row_inside(41,{40,44},{12,17},{12,14}));
+    EXPECT_TRUE(point_row_inside(41,{40,44},{12,17},{12,17}));
 }

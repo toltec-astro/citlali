@@ -8,6 +8,7 @@
 #include "point_native_schedule.h"
 #include "point_weighted_bindings.h"
 #include "point_band_support.h"
+#include "point_local_window.h"
 #include <citlali/core/pipeline/staged_output_directory.h>
 #include <citlali/core/utils/fits_handle.h>
 #include "point_recovery_bindings.h"
@@ -95,6 +96,7 @@ struct WeightedPointNetwork {
     std::vector<int> rtc_losses;
     std::string rtc_support_sha;
     double grid_epoch=0., grid_tolerance=0.;
+    std::int64_t native_first=0, native_stride=1;
 };
 WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &ledger,const std::string &config_sha,
                                     citlali::cli::detail::PointStageApt &stage_apt, PointOpticalNetwork &o,
@@ -116,6 +118,7 @@ WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &led
         published=map_selected_fields(s.root/"receipt.yaml","",{"processing_scans_sha256","window_support_sha256"});
     }
     n.processing_identity="sha256:"+processing_sha;
+    n.native_first=s.first; n.native_stride=s.factor;
     const auto intervals=citlali::cli::detail::validate_point_processing_binding(published,s.input,scans,processing_sha,processing_sha,s.native_times.size(),support);
     std::map<std::pair<std::int64_t,std::int64_t>,PointSlotRange> common_ranges;
     if (support) {
@@ -647,6 +650,27 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             contributed_by_network[ni].resize(networks[ni].saved.detectors.size(),false);
             for(std::size_t si=0;si<networks[ni].segments.size();++si)jobs.emplace_back(ni,si);
         }
+        const bool local_support=window_support && !science;
+        std::map<std::int64_t,std::set<std::int64_t>> boundaries;
+        if (local_support) for (const auto &n:networks) if (n.saved.array==array) {
+            for (const auto &[scan,span]:n.scan_windows)
+                boundaries[scan].insert({span.first,span.second});
+            for (const auto &seg:n.segments)
+                boundaries[seg.scan].insert({seg.common.first,seg.common.second});
+        }
+        // This optional observer records coverage after projection. Its archive
+        // center is never supplied to health, cleaning, feedback or fitting.
+        YAML::Node audit;
+        if (local_support) if (const char *file=std::getenv("POINT_WINDOW_AUDIT")) {
+            const auto input=YAML::LoadFile(file);
+            require(input["observation"].as<std::string>()==networks.front().saved.observation_identity,
+                    "Window audit observation differs");
+            if (input["array"].as<std::string>()==weighted_arrays[array]) audit=input;
+        }
+        const bool observe=audit.IsMap();
+        const auto aperture=observe ? audit["center_arcsec"].as<std::vector<double>>() : std::vector<double>{};
+        const auto focus=observe ? audit["window"].as<std::vector<std::int64_t>>() : std::vector<std::int64_t>{};
+        if (observe) require(aperture.size()==2 && focus.size()==3,"Window audit scope differs");
         const auto segment_report=citlali::utils::ordered_parallel_batches(jobs.size(),execution,
             [&](std::size_t job) {
                 const auto [network_index,segment_index]=jobs[job];
@@ -685,10 +709,50 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                         output.evidence["window_support"]=segment_support;return output;
                     }
                 }
+                const bool watch=observe && segment.scan==focus[0] &&
+                    segment.common.first<focus[2] && segment.common.second>focus[1];
+                std::vector<int> bins(rows,-1);
+                std::vector<std::int64_t> edges;
+                std::vector<std::uint64_t> mapped;
+                if (local_support) {
+                    const auto &all=std::as_const(boundaries).at(segment.scan);
+                    edges.assign(all.lower_bound(segment.common.first),all.upper_bound(segment.common.second));
+                    mapped.resize(edges.size()-1);
+                    for (std::size_t t=0;t<rows;++t) {
+                        const auto row=n.native_first+n.native_stride*segment.slots[t];
+                        const auto lo=segment.common.first+row-segment.native.first;
+                        const auto i=std::upper_bound(edges.begin(),edges.end(),lo)-edges.begin()-1;
+                        if (i>=0 && std::size_t(i)<mapped.size() && citlali::cli::detail::point_row_inside(
+                                row,segment.native,segment.common,{edges[i],edges[i+1]})) bins[t]=int(i);
+                    }
+                }
+                std::uint64_t scheduled_core=0,eligible_core=0,mapped_core=0,unknown_xy=0,ambiguous_core=0;
+                double core_weight=0;
+                auto core=[&](std::size_t t,std::size_t d) {
+                    const auto slot=segment.slots[t];
+                    const auto dx=3600*n.coordinates(slot,2*d)-aperture[0];
+                    const auto dy=3600*n.coordinates(slot,2*d+1)-aperture[1];
+                    return dx*dx+dy*dy<=weighted_beams[array]*weighted_beams[array];
+                };
+                auto inside=[&](std::size_t t) {
+                    return citlali::cli::detail::point_row_inside(n.native_first+n.native_stride*segment.slots[t],
+                        segment.native,segment.common,{focus[1],focus[2]});
+                };
                 if(injected) {added=PtcMatrix::Zero(rows,cols);injection_supported=PtcMask::Ones(rows,cols);}
                 std::size_t source_free_injected=0;double source_free_power=0.;
                 for(std::size_t t=0;t<rows;++t)for(std::size_t d=0;d<cols;++d) {
                     const auto slot=segment.slots[t];original(t,d)=signal.values(slot,d);eligible(t,d)=signal.eligible(slot,d) && decisions[d].retained() && (!window_support || n.rtc_retained[d]);source_free(t,d)=signal.source_free(slot,d);
+                    if(watch && n.support_entrant(d,decisions[d])) {
+                        if (inside(t)) {
+                            if (!std::isfinite(n.coordinates(slot,2*d)) || !std::isfinite(n.coordinates(slot,2*d+1))) ++unknown_xy;
+                            else if(core(t,d)) {++scheduled_core; if(eligible(t,d)) ++eligible_core;}
+                        } else if(core(t,d)) {
+                            const auto row=n.native_first+n.native_stride*slot;
+                            const auto first=segment.common.first+row-segment.native.first;
+                            const auto last=segment.common.second-(segment.native.second-row);
+                            if(first<focus[2] && last>=focus[1]) ++ambiguous_core;
+                        }
+                    }
                     if(injected && eligible(t,d)) {
                         const auto q=injected->at(3600*n.coordinates(slot,2*d),3600*n.coordinates(slot,2*d+1));
                         injection_supported(t,d)=q.support!=FruitModelSupport::unavailable;
@@ -755,9 +819,21 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     domain.update(":slots:");for(const auto slot:segment.slots)domain.update(std::to_string(slot)+",");
                     evidence["ordered_domain_sha256"]=domain.finish();
                 }
+                auto record_coverage=[&]() {
+                    for(std::size_t i=0;i<mapped.size();++i) if(mapped[i]) {
+                        YAML::Node bin;bin.push_back(edges[i]);bin.push_back(edges[i+1]);bin.push_back(mapped[i]);
+                        evidence["mapped_windows"].push_back(bin);
+                    }
+                    if(watch) {
+                        auto row=evidence["source_coverage"];
+                        row["network"]=s.network;row["native_first"]=segment.native.first;row["native_past_last"]=segment.native.second;
+                        row["scheduled_core"]=scheduled_core;row["eligible_core"]=eligible_core;row["mapped_core"]=mapped_core;
+                        row["map_weight"]=core_weight;row["unknown_coordinates"]=unknown_xy;row["ambiguous_core"]=ambiguous_core;
+                    }
+                };
                 if(!q->retained() || (array==2 && map_network>=0 && s.network!=map_network)) {
                     if(comparison || injected)evidence["mapped_support_sha256"]=point_support_digest(mapped_support);
-                    output.evidence=std::move(evidence);return output;
+                    record_coverage();output.evidence=std::move(evidence);return output;
                 }
                 const auto g=PtcEmpiricalCoefficients::publish(q,identity+":coefficients",identity+":noise",std::move(records),q->identity().support_reference,weighting);
                 const auto admission=ValEmpiricalMapAdmission::bind(q,g,{q->identity().publication,q->identity().cal_parent,q->identity().rtc_grid,q->identity().detectors,q->identity().slots});
@@ -766,6 +842,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                         s.cal_causes,n.coordinates,wcs,grid,bracket,values,members);
                     if(p) {
                         const auto slot=segment.slots[t];
+                        if(local_support && bins[t]>=0) ++mapped[bins[t]];
+                        if(watch && inside(t) && core(t,d)) {++mapped_core; core_weight+=members.back().coefficient;}
                         if(comparison || injected)mapped_support(t,d)=1;
                         for(std::size_t k=0;k<reference_models.size();++k) {
                             const auto projected=reference_models[k].at(3600*n.coordinates(slot,2*d),3600*n.coordinates(slot,2*d+1));
@@ -782,7 +860,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 }
                 if(comparison || injected)evidence["mapped_support_sha256"]=point_support_digest(mapped_support);
 
-                output.evidence=std::move(evidence);return output;
+                record_coverage();output.evidence=std::move(evidence);return output;
             },
             [&](std::size_t job,SegmentOutput output) {
                 const auto network_index=jobs[job].first;
@@ -813,11 +891,23 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                                    n.scan_windows,n.grid_epoch,n.grid_tolerance});
             }
             auto report=citlali::cli::detail::point_band_support(rosters,plan["segments"]);
+            if(local_support) citlali::cli::detail::apply_point_local_disposition(report);
             report["schema"]="point-science-band-window-support/v1";
             report["policy"]=std::string(point_window_support_policy);
             for (const auto *name:{"observation","array","cycle_index","request_sha256"}) report[name]=plan[name];
             const auto path=output.parent_path()/("window-support-"+weighted_arrays[array]+".yaml");
             std::string sha;write_yaml(path,report,&sha);plan["window_support_sha256"]=sha;
+            if(observe) {
+                YAML::Node receipt;receipt["target"]=audit;receipt["radius_arcsec"]=weighted_beams[array];
+                receipt["cycle_index"]=cycle;receipt["support_sha256"]=sha;
+                receipt["status"]=report["status"];receipt["historical_status"]=report["historical_status"];
+                for(const auto &w:report["windows"])
+                    if(w["historical_status"] || w["status"].as<std::string>()!="pass" ||
+                       (w["scan"].as<int>()==focus[0] && w["common_first"].as<int>()==focus[1]))
+                        receipt["windows"].push_back(w);
+                for(const auto &s:plan["segments"]) if(s["source_coverage"]) receipt["networks"].push_back(s["source_coverage"]);
+                write_yaml(fs::path(audit["directory"].as<std::string>())/("coverage-M"+std::to_string(cycle)+".yaml"),receipt);
+            }
             require(report["status"].as<std::string>()=="pass","PTC window support stop: "+
                     report["status"].as<std::string>()+"; "+path.string());
         }
