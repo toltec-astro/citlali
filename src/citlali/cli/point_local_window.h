@@ -20,11 +20,13 @@ inline bool point_local_zero(const YAML::Node &segment) {
         if (row["reason"].as<std::string>("")!="no-eligible-input" ||
             row["eligible_samples"].as<int>(-1)!=0 || !missing.erase(row["channel"].as<int>())) return false;
     }
+    if (exhausted && (!s["unclassified_failures"] || !s["unclassified_failures"].size())) return false;
     for (const auto &row:s["unclassified_failures"]) {
         if (!exhausted || row["fit_stopping_reason"].as<std::string>("")!=reason ||
             row["reference_reason"].as<std::string>("")!="available" ||
             row["eligible_samples"].as<int>(0)<=0 || row["remaining_samples"].as<int>(-1)!=0 ||
-            !row["map_coefficient"].IsNull() || !missing.erase(row["channel"].as<int>())) return false;
+            row["remaining_reason"].as<std::string>("")!="insufficient-source-free-cleaned-samples" ||
+            !row["map_coefficient"] || !row["map_coefficient"].IsNull() || !missing.erase(row["channel"].as<int>())) return false;
     }
     return missing.empty();
 }

@@ -5,6 +5,7 @@
 #include "../src/citlali/cli/point_cal_handoff.h"
 #include "../src/citlali/cli/map_file_ledger.h"
 #include <chrono>
+#include <cstdlib>
 #include <gtest/gtest.h>
 
 namespace {
@@ -472,6 +473,7 @@ YAML::Node window_fixture(bool exhaustion) {
         YAML::Node row;row["channel"]=ch;
         if(exhaustion) {
             row["fit_stopping_reason"]=reason;row["reference_reason"]="available";
+            row["remaining_reason"]="insufficient-source-free-cleaned-samples";
             row["remaining_samples"]=0;row["eligible_samples"]=20;row["map_coefficient"]=YAML::Node(YAML::NodeType::Null);
             s["window_support"]["unclassified_failures"].push_back(row);
         } else {
@@ -516,4 +518,24 @@ TEST(PointLocalWindow, FragmentMembershipRetainsNativeGapsAndExclusiveUpperBound
     EXPECT_FALSE(point_row_inside(42,{40,44},{12,16},{12,14}));
     EXPECT_FALSE(point_row_inside(41,{40,44},{12,17},{12,14}));
     EXPECT_TRUE(point_row_inside(41,{40,44},{12,17},{12,17}));
+}
+
+TEST(PointWindowReplay, RecognizesBothFrozenSurveyReceipts) {
+    using namespace citlali::cli::detail;
+    const auto *control=std::getenv("POINT_WINDOW_CONTROL_RECEIPTS");
+    if (!control) GTEST_SKIP() << "Owner-supplied survey receipts";
+    struct Case {const char *file;int network,scan,first,end,entrants;};
+    for(const Case c: {Case{"129079.yaml",12,3,3660,4880,309},Case{"133412.yaml",8,1,1220,1245,240}}) {
+        const auto receipt=YAML::LoadFile((std::filesystem::path(control)/c.file).string());
+        int matched=0;
+        for(const auto &s:receipt["segments"]) {
+            const auto w=s["window_support"];
+            if(s["network"].as<int>()!=c.network || s["scan"].as<int>()!=c.scan ||
+               w["common_first"].as<int>()>c.first || w["common_past_last"].as<int>()<c.end) continue;
+            EXPECT_EQ(w["entered_channels"].size(),std::size_t(c.entrants));
+            EXPECT_TRUE(point_local_zero(s));
+            ++matched;
+        }
+        EXPECT_EQ(matched,1);
+    }
 }
