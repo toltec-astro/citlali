@@ -6,6 +6,7 @@
 #include <citlali/core/timestream/rtc/rtcproc.h>
 #include <citlali/core/pipeline/timestream_processing_scan_native.h>
 #include <citlali/core/pipeline/timestream_alignment_helpers.h>
+#include <citlali/core/pipeline/timestream_clock_input.h>
 #include <citlali/core/pipeline/observation_setup_validation.h>
 
 namespace {
@@ -24,6 +25,7 @@ struct PreparedProcessingScans {
   // processing-slot relation, never a replacement for native physical runs.
   std::map<int,std::shared_ptr<const citlali::pipeline::NativeNetworkAlignment>> native_timing;
   std::map<int,std::tuple<double,double,std::int64_t>> cadence;
+  std::map<int,citlali::pipeline::NativeClockEvidence> epochs;
 };
 PreparedProcessingScans prepare_processing_scans(const YAML::Node &cfg,
     const citlali::pipeline::NativeObservationScope &scope,
@@ -82,7 +84,8 @@ PreparedProcessingScans prepare_processing_scans(const YAML::Node &cfg,
   performance.mark("processing_generation_inputs_bound");
   PreparedProcessingScans prepared;
   const auto runtime=load_runtime_config(checked_file(cfg["effective_config"]));
-  std::vector<Eigen::VectorXd> times;std::set<int> seen;double rate=-1;
+  NativeClockInputs clocks;
+  std::set<int> seen;double rate=-1;
   for (const auto &entry:request["timing_inputs"]) {
     const int network=entry["network"].as<int>();const auto path=checked_file(entry);
     require(expected.contains(network) && seen.insert(network).second && expected.at(network)==path.filename(),
@@ -101,12 +104,19 @@ PreparedProcessingScans prepare_processing_scans(const YAML::Node &cfg,
     auto ts=read_timestamp_slice(path,0,count,fpga,hz,accum);
     rate=reconcile_sample_rate_hz(rate,hz,network);
     require(runtime.interface_offset_present[network],"processing offset absent");
-    times.push_back(network_time_from_timestream_matrix(ts.cast<double>(),fpga,runtime.interface_offsets_sec[network]));
-    prepared.native_timing.emplace(network,std::make_shared<const NativeNetworkAlignment>(
-        make_native_network_alignment(network,0,ts,fpga,0.0)));
+    clocks.add(f,network,ts,fpga,runtime.interface_offsets_sec[network],fresh);
     prepared.cadence.emplace(network,std::tuple{fpga,hz,accum});
   }
-  const auto overlap=find_common_timestream_overlap(times,"RTC existing processing generation");
+  auto networks=clocks.finish(true);
+  for(auto &axis:networks) {
+    const int network=axis.network_id();
+    prepared.native_timing.emplace(network,std::make_shared<const NativeNetworkAlignment>(std::move(axis)));
+  }
+  for(const auto &entry:clocks.evidence) {
+    prepared.epochs.emplace(entry.network,entry);
+    spdlog::info("observation={} {}",scope.observation,entry.record());
+  }
+  const auto overlap=find_common_timestream_overlap(clocks.axes,"RTC existing processing generation");
   performance.mark("processing_network_times_recovered");
   const auto grid=build_common_gap_time_grid(overlap.max_start,overlap.min_end,1/rate,"RTC existing processing generation");
   citlali::config::TimestreamChunkingConfig chunking;
@@ -188,6 +198,8 @@ RecoveredProcessingScans recover_processing_scans(const YAML::Node &cfg,
   out.receipt["inner_context_samples"]=prepared.inner_context;
   out.receipt["outer_context_samples"]=prepared.outer_context;
   out.receipt["timing_inputs"]=cfg["decision_apply"]["timing_inputs"];
+  if(cfg["decision_apply"]["processing_request"])
+    out.receipt["native_epoch"]=prepared.epochs.at(target_network).record();
   for (const auto &scan:out.projection.scans) {
     YAML::Node s;s["scan"]=scan.scan;s["science_slots"]=range(scan.science_slots);s["context_slots"]=range(scan.context_slots);
     s["unmapped_science_slots"]=scan.unmapped_science_slots;

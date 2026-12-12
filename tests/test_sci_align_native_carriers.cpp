@@ -1,3 +1,4 @@
+#include <citlali/core/pipeline/timestream_clock_reconciliation.h>
 #include <citlali/core/pipeline/native_observation_carriers.h>
 #include <citlali/core/pipeline/telescope_pointing_operations.h>
 
@@ -74,6 +75,134 @@ two_network_alignment(pipeline::NativeObservationScope scope,
         scope, std::move(networks), values({1.0, 3.0}),
         {{0, pipeline::make_direct_native_slot_associations(10, 2)},
          {7, pipeline::make_direct_native_slot_associations(70, 2)}});
+}
+
+TEST(NativeEpoch, BothSignsPreservePhaseGapAndPointingInBothDirections) {
+    for (const int shift : {-1, 1}) {
+        const auto grid = values({.2, 1.2, 2.2, 3.2, 4.2, 5.2});
+        const auto actual = values({.203, 1.203, 3.203, 4.203, 5.203});
+        // Five distinct PPS blocks across six slots, with a missing packet.
+        const auto &slots = grid;
+        std::vector<Eigen::VectorXd> axes{
+            (actual.array() - shift).matrix(), (slots.array() - .002).matrix(), slots};
+        std::vector<pipeline::NativeClockEvidence> evidence;
+        for (int i : {0, 1, 2}) {
+            Eigen::MatrixXi ts = Eigen::MatrixXi::Zero(axes[i].size(), 6);
+            std::vector<double> receive;
+            for (Eigen::Index j = 0; j < ts.rows(); ++j) {
+                const double utc = axes[i][j] + (i == 0 ? shift : 0);
+                ts(j,1) = 100 + static_cast<int>(std::floor(axes[i][j]));
+                receive.push_back(utc + .003);
+            }
+            evidence.push_back(pipeline::screen_native_epoch(9-i, axes[i], ts, receive));
+        }
+        pipeline::reconcile_native_epochs(axes, evidence);
+        ASSERT_EQ(evidence[0].applied_sec, shift);
+        EXPECT_EQ(evidence[0].witnesses, (std::vector<int>{7,8}));
+        EXPECT_EQ(evidence[1].applied_sec, 0);
+        EXPECT_TRUE(axes[0].isApprox(actual));
+        EXPECT_THROW(pipeline::reconcile_native_epochs(axes, evidence), std::invalid_argument);
+
+        Eigen::VectorXi mask(6);
+        mask << 1, 1, 0, 1, 1, 1;
+        pipeline::NativeNetworkAlignment repaired{9,0,axes[0],{10,11,13,14,15}};
+        auto mapping = pipeline::make_gap_native_slot_associations(repaired, grid, mask, 1.);
+        EXPECT_FALSE(mapping.at(2).mapped());
+        EXPECT_EQ(mapping.at(3).native_row, 2);
+        EXPECT_EQ(repaired.packet_counter(2), 13);
+        const auto plan = alignment_plan(
+            pipeline::NativeObservationScope{123424,0,2},
+            {repaired, pipeline::NativeNetworkAlignment{8,0,axes[1],{10,11,12,13,14,15}}},
+            grid, {{9,mapping},{8,pipeline::make_direct_native_slot_associations(0,6)}});
+        for (double velocity : {-100., 100.}) {
+            pipeline::NativeTelescopeData data;
+            data["TelTime"] = data["TelUTC"] = values({0., 6.});
+            data["TelAzAct"] = values({0., 6. * velocity});
+            data["TelElAct"] = data["Hold"] = values({0., 0.});
+            auto pointing = pipeline::make_native_pointing_plan(plan,
+                std::make_shared<const pipeline::RawTelescopeTrajectory>(std::move(data)),
+                pipeline::NativePointingOffsetModel{
+                    {{citlali::config::pointing_axis_az(), values({0.})},
+                     {citlali::config::pointing_axis_alt(), values({0.})}}, values({0.,6.})});
+            EXPECT_NEAR(pointing->network(9).telescope_series("TelAzAct")(2),
+                        velocity * 3.203, 1.e-9);
+            EXPECT_NEAR(pointing->network(8).telescope_series("TelAzAct")(3),
+                        velocity * 3.198, 1.e-9);
+        }
+    }
+}
+
+TEST(NativeEpoch, GenuineLateStartBufferedHostAndMissingPeersDoNotMove) {
+    const auto t = values({100.,101.,102.,103.,104.});
+    Eigen::MatrixXi ts = Eigen::MatrixXi::Zero(5,6);
+    ts.col(1) << 0,1,2,3,4;
+    const std::vector<double> arrival{100.003,101.003,102.003,103.003,104.003};
+    const std::vector<double> later{101.003,102.003,103.003,104.003,105.003};
+    const Eigen::VectorXd late = t.array() + 1.;
+    std::vector<Eigen::VectorXd> axes{t,t,late,t};
+    std::vector<pipeline::NativeClockEvidence> evidence{
+        pipeline::screen_native_epoch(7,t,ts,arrival),
+        pipeline::screen_native_epoch(8,t,ts,arrival),
+        pipeline::screen_native_epoch(9,late,ts,later),
+        pipeline::screen_native_epoch(11,t,ts,later)};
+    pipeline::reconcile_native_epochs(axes,evidence);
+    EXPECT_EQ(evidence[2].decision, "aligned");
+    EXPECT_EQ(evidence[3].decision, "insufficient-peer-support");
+    EXPECT_EQ(axes[2][0],101.);
+    EXPECT_EQ(axes[3][0],100.);
+    axes = {late,t};
+    evidence = {pipeline::screen_native_epoch(9,late,ts,arrival),
+                pipeline::screen_native_epoch(7,t,ts,arrival)};
+    pipeline::reconcile_native_epochs(axes,evidence);
+    EXPECT_EQ(evidence[0].applied_sec,0);
+    EXPECT_EQ(axes[0][0],101.);
+    evidence.push_back(evidence.back());
+    axes.push_back(t);
+    EXPECT_THROW(pipeline::reconcile_native_epochs(axes,evidence),std::invalid_argument);
+}
+
+TEST(NativeEpoch, RejectsInconsistentEvidenceAndRespectsExplicitOffsets) {
+    Eigen::VectorXd t(100);
+    Eigen::MatrixXi ts = Eigen::MatrixXi::Zero(100,6);
+    std::vector<double> arrival;
+    for (int i=0; i<100; ++i) {
+        t[i] = 100. + .05*i;
+        ts(i,1) = i/20;
+        arrival.push_back(t[i] - .997);
+    }
+    auto screen = [&](const std::vector<double> &a) {
+        return pipeline::screen_native_epoch(9,t,ts,a).decision;
+    };
+    EXPECT_EQ(screen({}), "no-receive-axis");
+    EXPECT_EQ(screen(arrival), "candidate");
+    auto changed = arrival;
+    std::fill_n(changed.begin(),5,0.);
+    EXPECT_EQ(screen(changed),"candidate");
+    ts.col(1).setZero();
+    EXPECT_EQ(screen(arrival),"insufficient-evidence");
+    for (int i=0; i<100; ++i) ts(i,1)=i/20;
+    EXPECT_EQ(pipeline::screen_native_epoch(9,t,ts,arrival,-1.).decision,"explicit-offset");
+    auto biased = arrival;
+    for (double &r : biased) r += .871;
+    EXPECT_EQ(screen(biased), "inconsistent-receive-time");
+    for (double &r : biased) r -= 1.874;
+    EXPECT_EQ(screen(biased), "outside-one-second");
+    auto holes = arrival;
+    std::fill_n(holes.begin(), 6, std::numeric_limits<double>::quiet_NaN());
+    EXPECT_EQ(screen(holes), "insufficient-evidence");
+    auto spikes = arrival;
+    for (int i=0; i<6; ++i) spikes[i] += 1.;
+    EXPECT_EQ(screen(spikes), "inconsistent-receive-time");
+    ts(99,1) = 5;
+    arrival.back() += 1.;
+    EXPECT_EQ(screen(arrival), "inconsistent-receive-time");
+    arrival.back() = 0.;
+    EXPECT_EQ(screen(arrival), "inconsistent-receive-time");
+    ts(99,1) = 3;
+    EXPECT_EQ(screen(arrival), "unstable-native-clock");
+    ts(99,1) = 4;
+    ts(99,5) = 1;
+    EXPECT_EQ(screen(arrival), "unstable-native-clock");
 }
 
 TEST(sci_align_native_carriers,

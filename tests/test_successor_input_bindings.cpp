@@ -1,3 +1,4 @@
+#include <citlali/core/pipeline/timestream_clock_input.h>
 #include "successor_input_bindings.h"
 #include <citlali/core/utils/sha256.h>
 #include <gtest/gtest.h>
@@ -83,6 +84,63 @@ TEST(SuccessorInputBindings, NetcdfFirstValueRejectsEmptyAndMissingHeaders) {
     reject("empty_vector", "empty NetCDF scalar empty_vector");
     reject("empty_matrix", "empty NetCDF scalar empty_matrix");
     reject("missing", "missing NetCDF scalar missing");
+}
+
+TEST(SuccessorInputBindings, NativeEpochUsesReceiveAxisBeforeOverlap) {
+    inputs::TemporaryDirectory scratch;
+    using namespace citlali::pipeline;
+    NativeClockInputs clocks, historical;
+    for (int id : {9,7,8}) {
+        const auto path = scratch.path() / (std::to_string(id) + ".nc");
+        Eigen::Matrix<int,Eigen::Dynamic,Eigen::Dynamic,Eigen::RowMajor> words(6,6);
+        words.setZero();
+        std::array<double,6> arrival{};
+        for (int i=0; i<6; ++i) {
+            words(i,0) = 1700000000;
+            words(i,1) = i + 1 + (id == 9);
+            words(i,2) = 2000 + id;
+            words(i,3) = 100 + i;
+            arrival[i] = 1700000000. + i + .203 + id / 10000.;
+        }
+        {
+            netCDF::NcFile file(path.string(), netCDF::NcFile::replace);
+            const auto rows = file.addDim("time",6);
+            file.addVar("Data.Toltec.Ts",netCDF::ncInt,
+                        std::vector<netCDF::NcDim>{rows,file.addDim("word",6)})
+                .putVar(words.data());
+            file.addVar("Data.Toltec.RecvTime",netCDF::ncDouble,rows).putVar(arrival.data());
+        }
+        netCDF::NcFile file(path.string(), netCDF::NcFile::read);
+        clocks.add(file,id,words,10000.,0.);
+        historical.add(file,id,words,10000.,0.,false);
+    }
+    const auto old = historical.finish(true);
+    const auto corrected = clocks.finish(true);
+    ASSERT_EQ(clocks.evidence.at(0).applied_sec,-1);
+    EXPECT_NE(clocks.evidence[0].record().find("witnesses=7,8"),std::string::npos);
+    EXPECT_EQ(historical.evidence.at(0).applied_sec,0);
+    for (int i=0; i<3; ++i) {
+        EXPECT_EQ(corrected[i].packet_counters(),old[i].packet_counters());
+        for (int j=0; j<6; ++j) {
+            EXPECT_EQ(corrected[i].identity(j).reconstructed_time_unix_sec(),
+                      clocks.axes[i][j]);
+            EXPECT_EQ(clocks.axes[i][j],historical.axes[i][j] - (i==0 ? 1. : 0.));
+        }
+    }
+    EXPECT_EQ(find_common_timestream_overlap(clocks.axes,"epoch").max_start,
+              clocks.axes[0][0]);
+}
+
+TEST(SuccessorInputBindings, NativeEpochIgnoresMissingOrUnrelatedReceiveAxis) {
+    inputs::TemporaryDirectory scratch;
+    const auto path = scratch.path() / "clock.nc";
+    netCDF::NcFile file(path.string(), netCDF::NcFile::replace);
+    const auto rows = file.addDim("time",6);
+    file.addVar("Data.Toltec.Ts",netCDF::ncInt,
+                std::vector<netCDF::NcDim>{rows,file.addDim("word",6)});
+    EXPECT_TRUE(citlali::pipeline::native_receive_axis(file,6).empty());
+    file.addVar("Data.Toltec.RecvTime",netCDF::ncDouble,file.addDim("other",6));
+    EXPECT_TRUE(citlali::pipeline::native_receive_axis(file,6).empty());
 }
 
 TEST(SuccessorInputBindings, TimestampSliceUsesFirstRepeatedHeaderValues) {

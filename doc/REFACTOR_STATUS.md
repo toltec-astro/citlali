@@ -1,3 +1,11 @@
+## Global UTC second reconciliation · 2026-12-12
+
+Grant selected one [native epoch policy](GLOBAL_CLOCK_RECONCILIATION_2026-12-12.md)
+for POINT, BEAM and SCIENCE. This candidate corrects a corroborated one-second
+ambiguity at ingestion. The November timing inventory is diagnostic evidence.
+Builds, consumer checks, independent review, bracket replays and activation
+remain pending. The four telescope clock reversals are a separate issue.
+
 ## Incremental development builds — 2026-12-01
 
 Grant selected the incremental builder as the development baseline across modes.

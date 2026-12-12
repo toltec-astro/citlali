@@ -327,9 +327,18 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     double fpga = 0, hz = 0;
     std::int64_t accum = 0;
     std::shared_ptr<const pipeline::NativeNetworkAlignment> timing;
-    if(common) {
-      std::tie(fpga,hz,accum)=common->processing.cadence.at(nw);
-      timing=common->processing.native_timing.at(nw);
+    // A standalone fresh network must use the same complete timing population
+    // as observation execution, including for projection back onto scan slots.
+    std::optional<PreparedProcessingScans> local_clocks;
+    const auto *clocks=common ? &common->processing : nullptr;
+    if(!clocks && cfg["decision_apply"] && cfg["decision_apply"]["processing_request"]) {
+      local_clocks.emplace(prepare_processing_scans(cfg,
+          pipeline::NativeObservationScope{obs,sub,scan},verified,performance));
+      clocks=&*local_clocks;
+    }
+    if(clocks) {
+      std::tie(fpga,hz,accum)=clocks->cadence.at(nw);
+      timing=clocks->native_timing.at(nw);
     } else {
       auto ts=read_timestamp_slice(raw_path,0,rows,fpga,hz,accum);
       timing=std::make_shared<const pipeline::NativeNetworkAlignment>(
@@ -575,7 +584,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     auto val=ValSnapshot::initial(parent);
     auto view=NativePairedReadoutView::full(parent);
     std::optional<RecoveredProcessingScans> recovered_scans;
-    if(cfg["decision_apply"]) recovered_scans=recover_processing_scans(cfg,parent,verified,nw,performance,common?&common->processing:nullptr);
+    if(cfg["decision_apply"]) recovered_scans=recover_processing_scans(cfg,parent,verified,nw,performance,clocks);
     require(cfg["source_protection_authority"] && cfg["source_protection_authority"].IsScalar(),
         "successor.source_protection_selection_required: no observation-specific treatment selected");
     const auto protection_authority=cfg["source_protection_authority"].as<std::string>();
@@ -797,6 +806,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     receipt["physical_runs"]=runs.size();
     if(cfg["fixed11"])receipt["fixed11_applicability"]=cfg["fixed11"];
     receipt["native_time_sha256"]=point_cal?citlali::cli::detail::PointCalChannel::digest(point_cal->native_times):citlali::utils::sha256_file(output/"native-time.f64");
+    receipt["native_epoch"]=clocks ? clocks->epochs.at(nw).record() : "unreconciled-historical-or-isolated";
     for(const auto &run:runs)receipt["native_runs"].push_back(range({run.first_native_row,run.past_last_native_row}));
     for(std::size_t d=0;d<channels.size();++d){
       YAML::Node entry;entry["detector"]=d;entry["channel"]=channels[d];
@@ -907,7 +917,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     unsigned rtc_export_files=0;
     std::vector<std::pair<std::string,fs::path>> receipt_sections;
     if(point_cal) {
-      for(const auto *key:{"configuration_sha256","original_parent","native_time_sha256","rows","network",
+      for(const auto *key:{"configuration_sha256","original_parent","native_time_sha256","native_epoch","rows","network",
                            "observation","detectors","native_runs","learning_binding","processing_scans_sha256"})
         point_cal->learning[key]=receipt[key];
     } else {
@@ -1747,6 +1757,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   int exit=0;
   for(std::size_t i=0;i<ids.size();++i) {
     YAML::Node n;n["network"]=ids[i];n["exit_code"]=codes[i];
+    n["native_epoch"]=common.processing.epochs.at(ids[i]).record();
     if(!configured)n["worker_index"]=i%workers;
     n["job_index"]=i;
     n["wall_seconds"]=seconds[i];n["output"]=output_layout.network(i).root.string();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <citlali/core/pipeline/native_observation_carriers.h>
+#include <citlali/core/pipeline/timestream_clock_reconciliation.h>
 
 #include <map>
 #include <memory>
@@ -22,6 +23,7 @@ struct TimestreamAlignmentState {
     std::map<Eigen::Index, Eigen::VectorXi> network_masks;
     std::vector<Eigen::VectorXd> network_times;
     std::map<std::string, int> gaps;
+    std::vector<NativeClockEvidence> clock_evidence;
     std::vector<Eigen::Index> start_indices;
     std::vector<Eigen::Index> end_indices;
     Eigen::Index hwpr_start_index = 0;
@@ -29,6 +31,7 @@ struct TimestreamAlignmentState {
 };
 
 inline void clear_alignment_windows(TimestreamAlignmentState &state) {
+    state.clock_evidence.clear();
     state.native_carriers.reset();
     state.native_pointing_plan.reset();
     state.raw_telescope_trajectory.reset();
