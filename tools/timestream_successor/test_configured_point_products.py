@@ -146,6 +146,7 @@ def test_forward_fit_uses_same_40_arcsec_domain_and_covariance_crop(tmp_path, mo
     result = point_reference.measure_forward(path)
     assert result['status'] == 'accepted'
     assert result['optimizer_calls'] == 1
+    assert result['search_radius_arcsec'] == 30.
     assert calls == [max(49, 2 * expected_half + 1)]
     y, x = np.indices((2 * expected_half + 1,) * 2)
     expected_pixels = np.sum(np.hypot((x - expected_half) * step,

@@ -1,3 +1,11 @@
+## Horizontal POINT development baseline — 2026-12-12
+
+The [POINT baseline](../validation/point_baseline_2026-12-12/README.md) records the
+native network-window change and the corresponding survey launcher. Combining
+the survey and 17 targeted replays gives 58 usable three-band tables for 72
+pointings. Use this snapshot for the remaining 14 cases. Canonical integration
+and production qualification remain separate.
+
 ## BEAM 122 Hz commissioning timing and planned cadence test — 2026-11-30
 
 Grant retained a +16.384 ms telescope lookup on each network's native time for

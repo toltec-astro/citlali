@@ -111,7 +111,7 @@ def test_foreign_or_changed_identity_is_rejected(tmp_path, defect):
     assert not (tmp_path / 'bad').exists()
 
 
-def test_missing_source_support_stops_without_source_or_fallback(tmp_path):
+def test_source_stamp_must_fit_and_update_reports_unsupported_neighbor(tmp_path):
     truncated = native_map(tmp_path / 'small', size=31)
     context, record = feedback.initialize(truncated, tmp_path / 'stopped')
     assert context is None and record['status'] == 'stopped'
@@ -127,8 +127,14 @@ def test_missing_source_support_stops_without_source_or_fallback(tmp_path):
         hdus[0].data[60, 60] = np.nan
     refresh_bundle(missing)
     record = feedback.update(missing, context, tmp_path / 'M1')
-    assert record['status'] == 'stopped' and record['guard']['status'] == 'unavailable'
-    assert record['model_path'] is None
+    assert record['guard']['status'] == 'accepted' and record['guard']['SNR_A'] > 10
+    assert record['guard']['support_check']['supported_pixels'] == 1256
+    assert record['cause'] is None and record['status'] == 'ready'
+    assert record['unsupported_neighbor_offsets_arcsec'] == [[0., 0.]]
+    with fits.open(record['model_path']) as model:
+        assert np.isnan(model['CANDIDATE'].data[model['VALID'].data == 0]).all()
+    measured = feedback.measure_only(missing, context)
+    assert measured['accepted_centroid_tangent_arcsec'] == record['guard']['accepted_centroid_tangent_arcsec']
 
 
 def test_candidate_guard_is_not_relaxed_and_solver_errors_propagate(tmp_path, monkeypatch):
@@ -185,3 +191,35 @@ def test_recovery_measurement_only_uses_frozen_context(tmp_path, monkeypatch):
     assert ordinary['accepted_parameters'] == added['accepted_parameters']
     with pytest.raises(ValueError, match='addition invalid'):
         feedback.measure_only(path, context, np.zeros((2, 2)))
+
+
+def test_horizontal_feedback_publishes_supported_edge_and_keeps_other_checks(tmp_path, monkeypatch):
+    from point_fruit_trajectory import candidate_guard
+    from point_empirical import coordinates
+
+    original = feedback.candidate
+    def edge_candidate(signal, support, fixed, guard):
+        from types import SimpleNamespace
+        x, y = coordinates(signal.shape, fixed.header)
+        stripe = (x >= 0) & (x <= 40) & (y >= -6) & (y <= 2)
+        field = np.full(signal.shape, guard["accepted_parameters"][6])
+        field[stripe] += 50.
+        full = np.ones_like(support, dtype=bool)
+        unit_noise = SimpleNamespace(header=fixed.header, scale=np.ones_like(signal), noise_valid=full)
+        c = original(field, full, unit_noise, guard)
+        assert c["summary"]["boundary_contact"] and not c["summary"]["unsupported_contact"]
+        return c
+
+    monkeypatch.setattr(feedback, "candidate", edge_candidate)
+    path = native_map(tmp_path / "map")
+    context, r = feedback.initialize(path, tmp_path / "feedback")
+    assert context is not None and r["status"] == "ready" and "boundary" in r["warning"]
+    with fits.open(r["model_path"]) as h:
+        planes = {key: h[i].data.copy() for i, key in enumerate(("CANDIDATE","ADMITTED","VALID"))}
+        hdr = feedback.learner_header(h[0].header)
+    with pytest.raises(ValueError, match="boundary contact"):
+        candidate_guard(planes, hdr)
+    y, x = np.argwhere(planes["ADMITTED"])[0]
+    planes["CANDIDATE"][y, x] = np.nan
+    with pytest.raises(ValueError, match="unsupported admitted"):
+        candidate_guard(planes, hdr, allow_domain_edge=True)

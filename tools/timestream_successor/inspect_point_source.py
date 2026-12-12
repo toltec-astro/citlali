@@ -34,7 +34,7 @@ def gaussian_jacobian(p, x, y):
 
 
 
-def solve_gaussian(signal, roi, x, y, initial, *, sigma_floor=.5):
+def solve_gaussian(signal, roi, x, y, initial, *, sigma_floor=.5, centroid_bound=20.):
     """One unweighted Gaussian+constant solve with a free periodic angle.
 
     Orientation lives on the real line during optimization: +/-pi are the same
@@ -50,8 +50,8 @@ def solve_gaussian(signal, roi, x, y, initial, *, sigma_floor=.5):
         initial[3], initial[4] = initial[4], initial[3]
         initial[5] += np.pi/2
     initial[5] = (initial[5]+np.pi/2) % np.pi - np.pi/2
-    lower = [0, -20, -20, sigma_floor, sigma_floor, -np.inf, -np.inf]
-    upper = [np.inf, 20, 20, 20, 20, np.inf, np.inf]
+    lower = [0, -centroid_bound, -centroid_bound, sigma_floor, sigma_floor, -np.inf, -np.inf]
+    upper = [np.inf, centroid_bound, centroid_bound, 20, 20, np.inf, np.inf]
     fit = least_squares(lambda p: gaussian(p,x[roi],y[roi])-signal[roi],initial,
                         bounds=(lower,upper),x_scale='jac',max_nfev=3000,
                         method='trf',jac=lambda p: gaussian_jacobian(p,x[roi],y[roi]),
