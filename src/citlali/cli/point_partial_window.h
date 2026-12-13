@@ -6,11 +6,28 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace citlali::cli::detail {
 
-// Trial only. Evaluate a completed, validated band report after zero-output
+// Keep the qualified rule local to ordinary 2 mm POINT. Neither an
+// environment switch nor an aperture audit is required to enable it.
+struct PointPartialWindowScope {
+    bool window_support, science;
+    std::string_view band;
+    bool comparison, injected;
+    int map_network;
+
+    constexpr bool enabled() const {
+        return window_support && !science && band=="a2000" &&
+               !comparison && !injected && map_network<0;
+    }
+};
+
+inline constexpr char point_partial_window_policy[]="converged-no-input-v1";
+
+// Evaluate a completed, validated band report after zero-output
 // recovery. Never split a native estimator segment at an ambiguous boundary.
 inline std::optional<std::size_t> point_partial_candidate(
         const YAML::Node &segments, const YAML::Node &window) {
@@ -64,8 +81,8 @@ inline std::optional<std::size_t> point_partial_candidate(
     return candidate;
 }
 
-// Record the counterfactual without changing any existing decision unless
-// the owner requested a trial. The caller omits the returned projections
+// Report-only mode leaves every support decision unchanged.
+// The caller omits the returned projections
 // before it constructs the forward operator or counts contributing detectors.
 inline std::set<std::size_t> plan_point_partial_windows(YAML::Node report,bool apply) {
     std::set<std::size_t> omit;
@@ -107,7 +124,7 @@ struct PointSegmentRange {
     std::vector<bool> contributed;
 };
 
-// Only the opt-in ordinary weighted POINT map uses this compaction. One
+// Only the ordinary weighted POINT map uses this compaction. One
 // projected signal value per member, in projection order, with no injections.
 template<class Member>
 inline void omit_point_segments(const std::vector<PointSegmentRange> &ranges,

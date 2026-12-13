@@ -652,13 +652,13 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             for(std::size_t si=0;si<networks[ni].segments.size();++si)jobs.emplace_back(ni,si);
         }
         const bool local_support=window_support && !science;
-        const char *partial_band=std::getenv("POINT_PARTIAL_WINDOW_TRIAL");
-        const bool partial=local_support && partial_band && array==2 && weighted_arrays[array]==partial_band;
+        const bool partial=citlali::cli::detail::PointPartialWindowScope{
+            window_support,science,weighted_arrays[array],comparison,injected.has_value(),map_network
+        }.enabled();
         std::vector<citlali::cli::detail::PointSegmentRange> ranges;
         if (partial) {
-            require(!comparison && !injected && map_network<0,"POINT partial trial requires ordinary weighted mapping");
             ranges.reserve(jobs.size());
-            plan["partial_window_trial"]="converged-no-input-v1";
+            plan["partial_window_policy"]=citlali::cli::detail::point_partial_window_policy;
         }
         std::map<std::int64_t,std::set<std::int64_t>> boundaries;
         if (local_support) for (const auto &n:networks) if (n.saved.array==array) {
@@ -885,7 +885,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 for(std::size_t k=0;k<reference_values.size();++k)
                     reference_values[k].insert(reference_values[k].end(),output.reference_values[k].begin(),output.reference_values[k].end());
                 if (partial) {
-                    require(ranges.size()==job,"POINT trial segment order differs");
+                    require(ranges.size()==job,"POINT segment order differs");
                     ranges.push_back({offset,values.size(),std::move(output.contributed)});
                 }
                 else for(std::size_t d=0;d<output.contributed.size();++d)
@@ -908,8 +908,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             auto report=citlali::cli::detail::point_band_support(rosters,plan["segments"]);
             if(local_support) citlali::cli::detail::apply_point_local_disposition(report);
             if (partial) {
-                require(ranges.size()==jobs.size(),"POINT trial segment count differs");
-                report["partial_window_trial"]="converged-no-input-v1";
+                require(ranges.size()==jobs.size(),"POINT segment count differs");
+                report["partial_window_policy"]=citlali::cli::detail::point_partial_window_policy;
                 const auto omit=citlali::cli::detail::plan_point_partial_windows(report,true);
                 for (const auto i:omit)
                     require(ranges.at(i).end-ranges.at(i).first==report["segments"][i]["omitted_members"].as<std::size_t>(),

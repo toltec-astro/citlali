@@ -569,6 +569,37 @@ YAML::Node partial_fixture() {
 }
 }
 
+TEST(PointPartialWindow, DefaultOnlyForOrdinaryTwoMillimeterPoint) {
+    using namespace citlali::cli::detail;
+    const PointPartialWindowScope baseline{true,false,"a2000",false,false,-1};
+    ASSERT_TRUE(baseline.enabled());
+    auto r=partial_fixture();
+    EXPECT_EQ(plan_point_partial_windows(r,baseline.enabled()),std::set<std::size_t>{0});
+    EXPECT_EQ(r["status"].as<std::string>(),"pass");
+    auto other=baseline;
+    other.window_support=false;
+    EXPECT_FALSE(other.enabled());
+    other=baseline;
+    other.science=true;
+    EXPECT_FALSE(other.enabled());
+    for (auto band:{"a1100","a1400"}) {
+        other=baseline;
+        other.band=band;
+        EXPECT_FALSE(other.enabled());
+    }
+    other=baseline;
+    other.comparison=true;
+    EXPECT_FALSE(other.enabled());
+    other=baseline;
+    other.injected=true;
+    EXPECT_FALSE(other.enabled());
+    for (int nw:{11,12}) {
+        other=baseline;
+        other.map_network=nw;
+        EXPECT_FALSE(other.enabled());
+    }
+}
+
 TEST(PointPartialWindow, ReportThenOmitOnlyTheAffectedProjection) {
     using namespace citlali::cli::detail;
     auto r=partial_fixture();

@@ -1,5 +1,23 @@
 # Citlali Retained Debt Register
 
+## POINT 123426 NW12 jumps
+
+Deferred by Grant on 2026-12-13. The RTC event assessment owner should reopen
+this if network-wide losses recur or when assessing jump localization.
+On scan 3, 268 of 289 NW12 entrants had no eligible input at M0. All 163,480
+detector samples carried CAL mask 1 (RTC x unavailable). The 506-channel
+network logged 360 admitted jump groups across the observation, versus six
+on the other networks combined. Groups need not be unique detectors. The
+POINT receipts do not link them to individual lost channels.
+
+Match affected native intervals, channels and paired exclusion spans to the
+268 losses. Compare NW11, adjacent scans and correlated raw x/r changes.
+Determine which losses reflect a common disturbance, individual events or
+exclusion extent. Close with an attributed count and a decision on whether
+the jump policy merits a separate controlled comparison. Preserve flagging
+and the [successful window recovery](../validation/point_baseline_2026-12-13/README.md)
+in the meantime. This investigation does not block the 72-pointing rerun.
+
 ## APT v1 historical representation
 
 The verbose matched-APT v1 detector-by-field transformation expansion is not

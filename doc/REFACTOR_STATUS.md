@@ -1,3 +1,18 @@
+## Horizontal POINT development baseline — 2026-12-13
+
+Grant selected the [clock and local window baseline](../validation/point_baseline_2026-12-13/README.md)
+after the 123426 replay. Ordinary weighted 2 mm POINT with per-band support
+now uses the successful partial-window rule without a trial switch. Retain
+the original 33% check, native clocks, source treatment and fit decisions.
+Other bands and SCIENCE retain their previous behavior. Track the
+[NW12 jumps](RETAINED_DEBT.md#point-123426-nw12-jumps) separately.
+
+The survey plus targeted replays yielded 60 eligible tables in 72 pointings.
+This is the comparison set for a fresh survey. Finish bounded POINT changes,
+review and qualify the exact revision, have Grant publish it, then run all
+72 from scratch before selecting the batch BEAM inputs. Default-path tests,
+independent review, publication and the fresh survey are pending.
+
 ## POINT partial network loss trial — 2026-12-13
 
 The owner requested a bounded test for Neptune 123426 on POINT
