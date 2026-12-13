@@ -1,6 +1,7 @@
 #pragma once
 #include <citlali/core/pipeline/timestream_rtc_donor_fill.h>
 #include <citlali/core/pipeline/rtc_point_run_selection.h>
+#include <citlali/core/pipeline/rtc_point_reentry.h>
 
 namespace citlali::pipeline {
 
@@ -25,6 +26,7 @@ struct RtcEventTreatmentRecord {
     std::uint32_t detector=0;
     RtcEventTreatmentClass disposition=RtcEventTreatmentClass::isolated_admission_unavailable;
     RtcEventRange affected, operation_unavailable;
+    std::optional<point_reentry::Decision> reentry;
     std::vector<std::size_t> cohort_coincident_events;
     bool recovered=false, source_outside=false, background_available=false, seeded_excursion=false;
     bool target_domain_available=false;
@@ -45,7 +47,8 @@ public:
         std::map<TimestreamNetworkId,std::vector<RtcEventRange>> timing_unavailable,
         std::shared_ptr<const ValSnapshot> snapshot, std::uint64_t id,
         std::optional<RtcDeclaredContaminant> truth=std::nullopt,
-        std::shared_ptr<const RtcPointRunSelectionPlan> point_rejection={}) {
+        std::shared_ptr<const RtcPointRunSelectionPlan> point_rejection={},
+        std::optional<double> point_reentry_interval_sec=std::nullopt) {
         if(!events || !transients || !snapshot || !id ||
             events->original_screening_handle()->evidence_handle().get()!=transients->screening_handle()->evidence_handle().get() ||
             events->evidence_handle().get()!=&transients->jump_plan_handle()->admission_handle()->assessment() ||
@@ -86,6 +89,25 @@ public:
         // Physical runs and resolved boundaries own segmentation. Candidate
         // masks are donor contamination, not claims of a constant plateau.
         std::map<std::pair<TimestreamNetworkId,std::uint32_t>,std::vector<RtcEventRange>> boundaries;
+        decltype(boundaries) guards;
+        auto with_seeds=[&](const auto &e,RtcEventRange guard) {
+            const auto &axis=spikes.input_handle()->network(e.network).occurrence_axis();
+            const auto run=rtc_event_assessment_detail::run_for(axis,guard.first);
+            for(auto i:e.candidates)
+                guard=hull(guard,rtc_event_assessment_detail::trial(axis,run,spikes.candidates()[i]));
+            return guard;
+        };
+        if(point_reentry_interval_sec) {
+            if(truth || point_rejection)
+                throw std::invalid_argument("POINT reentry requires ordinary natural-event support");
+            for(const auto &e:evidence->events()) {
+                auto &g=guards[{e.network,e.detector}];
+                g.push_back(with_seeds(e,e.trial_exclusion));
+                for(const auto &c:e.recovery)if(c.affected.present())g.push_back(c.affected);
+            }
+            for(auto &entry:guards)
+                entry.second=rtc_event_assessment_detail::merge(std::move(entry.second));
+        }
         for(std::size_t i=0;i<evidence->events().size();++i) {
             const auto &e=evidence->events()[i];const auto &review=out->events_->event_reviews()[i];
             const auto &axis=spikes.input_handle()->network(e.network).occurrence_axis();
@@ -120,7 +142,28 @@ public:
                     r.disposition=RtcEventTreatmentClass::unresolved_extent;
                     // No finite extent was established. Do not manufacture an
                     // endpoint at a search deadline or storage/processing edge.
-                    r.operation_unavailable=rtc_event_assessment_detail::run_for(axis,e.trial_exclusion.first);
+                    const auto run=rtc_event_assessment_detail::run_for(axis,e.trial_exclusion.first);
+                    if(point_reentry_interval_sec) {
+                        const auto &net=spikes.input_handle()->network(e.network);
+                        const auto &blocked=guards.at({e.network,e.detector});
+                        const auto &outside=out->timing_unavailable_[e.network];
+                        auto sample=[&](TimestreamNativeRow row)->std::optional<point_reentry::Pair> {
+                            if(rtc_event_assessment_detail::contains(blocked,row) ||
+                               rtc_event_assessment_detail::contains(outside,row) ||
+                               out->transients_->excludes(e.network,row,e.detector))return {};
+                            point_reentry::Pair p;
+                            for(std::size_t c=0;c<2;++c) {
+                                const auto coord=rtc_event_assessment_detail::coord(c);
+                                if(!net.state(coord,row,e.detector).valid())return {};
+                                p[c]=net.value(coord,row,e.detector);
+                            }
+                            return p;
+                        };
+                        const auto guard=with_seeds(e,r.operation_unavailable);
+                        r.reentry=point_reentry::consider({run.first,run.past_last},
+                            {guard.first,guard.past_last},*point_reentry_interval_sec,sample);
+                        r.operation_unavailable={r.reentry->mask.first,r.reentry->mask.past_last};
+                    } else r.operation_unavailable=run;
                     boundaries[{e.network,e.detector}].push_back(r.operation_unavailable);
                 } else if(!r.seeded_excursion) r.disposition=RtcEventTreatmentClass::no_resolved_excursion;
                 if(truth && e.network==truth->network && e.detector==truth->detector &&
@@ -181,7 +224,8 @@ public:
         out->facts_=RtcDonorFillFacts::bind(evidence,std::move(factor_authority),std::move(convention),
             "rtc-original-evidence-boundary-screening-support-v1:signal-plus-background;per-operation-fit-and-boundary-check-required",
             std::string("rtc-all-candidate-guards+pair-extent+unresolved-domain+selected-exclusions-v1")+
-            (point_rejection?std::string(":")+RtcPointRunSelectionPlan::identity:std::string{}),std::move(factors));
+            (point_rejection?std::string(":")+RtcPointRunSelectionPlan::identity:std::string{})+
+            (point_reentry_interval_sec?":paired-reentry-v1":""),std::move(factors));
         for(auto &r:out->records_) {
             const auto &e=evidence->events()[r.event];const auto *f=out->facts_->find(e.network,e.detector);
             auto context=hull(e.trial_exclusion,r.affected);

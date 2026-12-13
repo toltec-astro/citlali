@@ -1,3 +1,34 @@
+## POINT 151601 paired reentry trial — 2026-12-13
+
+Grant requested a matched 151601 replay with 151599 as control on clean
+`codex/point-clock-20261212` at fa7ac67069f703175230f0d769c2f45f88290a4f.
+This Tier 2 RTC event-treatment experiment leaves the default unchanged.
+Only configured POINT with `CITLALI_POINT_REENTRY=paired-v1` may narrow
+the operational mask of an unresolved natural event. Its physical recovery
+remains unknown. Keep all seed guards and affected rows, with an additional
+0.5 s on either side. Search outwards in approximately 0.25 s steps in
+the same physical run for two quiet seconds in original paired x/r.
+Exclude invalid, outside-processing, transient and candidate evidence.
+Each of four half-second blocks needs at least 16 samples, positive
+1.4826 MAD and excursions within 8 such scales. Require scale ratio at
+most 3 and block median span at most 3 median scales per coordinate.
+Across flanks require the same ratio and agreement within 3 larger
+scales or retain only the longer side (later on ties). Unconfirmed
+sides stay masked to the run boundary. No level correction or gap filling.
+These thresholds are trial settings, not established science cuts.
+
+The mask union feeds existing stable domains and finite filter footprints,
+with original validity and native row identities. Preserve per-network
+times through AST and weighted mapping (ADR 0018), spectral and band
+checks, optical decisions and the M0–M9 recipe. Keep first and final event
+masks in acquisition receipts. Stop on a masked sample leak. Compare both
+settings for both pointings by detector identity, final contributing counts,
+table eligibility and archive centroids. Report losses and stopped arms.
+Check for residual jumps, control degradation and changes in source
+coverage before adoption. Local candidate only. Focused Unity Spack tests,
+matched runs, broader regression gates and independent exact-revision review
+pending. No integration, activation or publication.
+
 ## Horizontal POINT development baseline — 2026-12-13
 
 Grant selected the [clock and local window baseline](../validation/point_baseline_2026-12-13/README.md)

@@ -283,6 +283,11 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     require(cfg["network"].as<int>()==nw && cfg["observation"].as<int>()==obs,"requested raw scope mismatch");
     const bool reference=cfg["development_reference"] && cfg["development_reference"].as<std::string>()=="bright-point-base-v1";
     const bool configured=citlali::cli::detail::configured_map_scope(cfg,obs,sub,scan);
+    std::optional<double> reentry_interval;
+    const char *trial=std::getenv("CITLALI_POINT_REENTRY");
+    if(trial && citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan))
+      require(std::string_view(trial)=="paired-v1" && support_pass && point_cal && cfg["window_support"],
+              "POINT reentry trial needs ordinary configured acquisition screening");
     if(cfg["window_support"])
       require(support_pass && configured && common && development && endpoint==DevelopmentTerminal::cal &&
           cfg["window_support"].as<std::string>()==rtc_window_support_policy && !cfg["rtc_whole_run_quarantine"] &&
@@ -354,6 +359,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     }
     require(fpga>0 && hz>0 && accum>0 && tune.accumulation_length>0,"invalid producer cadence");
     const double duration=static_cast<double>(accum)/fpga;
+    if(trial && citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan))reentry_interval=duration;
     require(std::abs(duration-1/hz)<=8*std::numeric_limits<double>::epsilon()*duration,
             "producer cadence fields disagree");
     raw_file.close();
@@ -1067,7 +1073,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           factor_facts.push_back(std::move(f));
         }
         decision=RtcEventTreatmentDecision::consider(events,transient,std::move(factor_facts),authority,
-          "mJy/beam/xs",{{nw,recovered_scans->projection.native_outside_processing}},val,2000,declared_contaminant,point_rejection);
+          "mJy/beam/xs",{{nw,recovered_scans->projection.native_outside_processing}},val,2000,declared_contaminant,point_rejection,
+          reentry_interval);
         selected.facts=decision->facts_handle();
         YAML::Node decisions(YAML::NodeType::Sequence);
         for(const auto &r:decision->records()){
@@ -1174,6 +1181,27 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         const auto &grid=spectral->network(nw);
         auto &pass=*support_pass;
         auto &report=pass.receipt;
+        if(reentry_interval && (!pass.frozen || pass.final_run)) {
+          require(bool(decision),"POINT reentry trial lacks event decisions");
+          auto audit=report["paired_reentry_v1"];
+          audit["interval_sec"]=*reentry_interval;
+          YAML::Node rows(YAML::NodeType::Sequence);
+          for(const auto &r:decision->records())if(r.reentry) {
+            const auto &z=*r.reentry;
+            const auto &filtered=*result->detector_results().at(r.detector);
+            for(auto i=z.mask.first;i<z.mask.past_last;++i)
+              for(auto c:{NativeReadoutCoordinate::x,NativeReadoutCoordinate::r})
+                require(!filtered.coordinate_stage_available(c,i,true),
+                        "POINT unresolved event contributed a filtered sample");
+            YAML::Node row;
+            row["channel"]=channels.at(r.detector);
+            row["seed"]=spikes->candidates()[events->evidence_handle()->events()[r.event].seed].earlier_row;
+            row["first"]=z.mask.first;row["past_last"]=z.mask.past_last;
+            row["left"]=z.left;row["right"]=z.right;row["incompatible"]=z.incompatible;
+            rows.push_back(row);
+          }
+          audit[pass.final_run?"final":"first_screen"]=rows;
+        }
         if(!pass.frozen) {
           report["schema"]="point-science-window-support/v1";report["policy"]=rtc_window_support_policy;
           report["observation"]=obs;report["subobservation"]=sub;report["scan"]=scan;

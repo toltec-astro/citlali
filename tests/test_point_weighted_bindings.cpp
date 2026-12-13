@@ -4,12 +4,65 @@
 #include "../src/citlali/cli/point_partial_window.h"
 #include "../src/citlali/cli/point_observation_pass.h"
 #include "../src/citlali/cli/point_cal_handoff.h"
+#include <citlali/core/pipeline/rtc_point_reentry.h>
 #include "../src/citlali/cli/map_file_ledger.h"
 #include <chrono>
 #include <cstdlib>
 #include <gtest/gtest.h>
 
 namespace {
+namespace reentry = citlali::pipeline::point_reentry;
+using ReentrySample = std::optional<reentry::Pair>;
+ReentrySample quiet_pair(std::int64_t i) {
+    const double z=(i%2)?1.0:-1.0;
+    return reentry::Pair{z, 2*z};
+}
+
+TEST(PointReentry, GuardRetainedOnBothSides) {
+    auto z=reentry::consider({0,1200},{400,430},1./128,quiet_pair);
+    EXPECT_TRUE(z.left && z.right && !z.incompatible);
+    EXPECT_EQ(z.mask.first,336);
+    EXPECT_EQ(z.mask.past_last,494);
+}
+TEST(PointReentry, WaitsForSecondDisturbanceAndPairValidity) {
+    auto z=reentry::consider({0,1500},{400,430},1./128,[](auto i)->ReentrySample{
+        if(i==710)return {};
+        auto p=quiet_pair(i);
+        if(i<700 && i>450)(*p)[1]+=i-450;
+        return p;
+    });
+    EXPECT_TRUE(z.left && z.right);
+    EXPECT_GT(z.mask.past_last,710);
+    EXPECT_LT(z.mask.past_last,750);
+}
+TEST(PointReentry, NoDataAcrossGapAndNoFlatOrDriftingConfirmation) {
+    auto z=reentry::consider({300,1200},{400,430},1./128,[](auto i){
+        EXPECT_GE(i,300);EXPECT_LT(i,1200);
+        auto p=quiet_pair(i);(*p)[1]=0;
+        return p;
+    });
+    EXPECT_EQ(z.mask.first,300);EXPECT_EQ(z.mask.past_last,1200);
+    auto w=reentry::consider({0,1200},{400,430},1./128,[](auto i){
+        auto p=quiet_pair(i);(*p)[0]+=i;
+        return p;
+    });
+    EXPECT_FALSE(w.left || w.right);
+}
+TEST(PointReentry, DoesNotJoinIncompatibleLevels) {
+    const auto z=reentry::consider({0,1200},{400,430},1./128,[](auto i){
+        auto p=quiet_pair(i);if(i>=430)(*p)[1]+=100;
+        return p;
+    });
+    EXPECT_TRUE(z.incompatible && !z.left && z.right);
+    EXPECT_EQ(z.mask.first,0);EXPECT_EQ(z.mask.past_last,494);
+}
+TEST(PointReentry, OneSideOnlyAndInvalidRange) {
+    const auto z=reentry::consider({200,1200},{201,230},1./128,quiet_pair);
+    EXPECT_FALSE(z.left);EXPECT_TRUE(z.right);
+    EXPECT_EQ(z.mask.first,200);EXPECT_EQ(z.mask.past_last,294);
+    EXPECT_THROW(reentry::consider({200,1200},{199,230},1./128,quiet_pair),std::invalid_argument);
+}
+
 using namespace citlali::cli::detail;
 const std::string a(64,'a'),b(64,'b'),c(64,'c'),d(64,'d');
 
