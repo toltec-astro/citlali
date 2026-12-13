@@ -27,6 +27,15 @@ must be identified as such and exercise distinct network sample phases with
 moving pointing. Treat shared-tick or unverified pointing as ineligible for
 new native-time science. Label historical shared-grid comparisons explicitly.
 
+## Global UTC second reconciliation — 2026-12-12
+
+Use the [shared clock decision](doc/GLOBAL_CLOCK_RECONCILIATION_2026-12-12.md)
+once per acquisition, before overlap or scan assignment, across POINT, BEAM
+and SCIENCE. Preserve its evidence through handoffs. Never use packet arrival
+time as pointing time or infer a shift from network start order. Keep
+fractional pointing delays separate. Identify historical unreconciled clocks
+and qualify any rebuilt or ported consumer before scientific use.
+
 ## Unity working directories — owner directive 2026-11-17
 
 Place new TolTEC work on Unity in the relevant commissioning directory, the

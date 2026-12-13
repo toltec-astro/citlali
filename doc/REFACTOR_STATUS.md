@@ -1,3 +1,15 @@
+## POINT clock qualification for the 123425 brackets — 2026-12-12
+
+This candidate applies the [global UTC second decision](GLOBAL_CLOCK_RECONCILIATION_2026-12-12.md)
+from `20916190730f016c6edae2d3c7a6f9a6e28ad7b2` to horizontal POINT
+`cce54de6f075a10a18cebbeff63175a84f3ec2fe`. Grant's Mac tests covered the
+clock branch alone. Run fresh 123424 and 123426 through the survey launcher,
+with original KMPs, telescope, matched APT, recipe and zero additional POINT
+delay. Inspect all network decisions and native digests, telescope support,
+three-band table eligibility and same-cycle archive residuals. Preserve
+the 58/72 count until results are reviewed. Combined Unity gates, independent
+review, integration and activation are pending. No telescope repair is included.
+
 ## Horizontal POINT development baseline — 2026-12-12
 
 The [POINT baseline](../validation/point_baseline_2026-12-12/README.md) records the
