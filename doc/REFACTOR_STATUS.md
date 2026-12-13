@@ -1,3 +1,29 @@
+## POINT partial network loss trial — 2026-12-13
+
+The owner requested a bounded test for Neptune 123426 on POINT
+`d185ceb13b3425a91ebe6b94f9dd28fe0460a311`. Unity job 3127052 confirmed the
+12 native clock axes on each bracket, including −1 s on NW9, NW11 and NW12.
+123424 published a three-band table at M9. At 123426 M0, scan 3, 268 of
+289 NW12 entrants had no eligible input. The other 21 supplied 12,192 map
+members, so the fully empty network exception did not apply. NW11 supplied
+208,810. See the two owner-collected observation receipts and the M0 band
+receipt under point-clock-replay run
+`c9a979975b588305bc02324484d2cab23da49d9bc36933d47e3d126da6770e9b`.
+
+For the matched replay only, opt in with `POINT_PARTIAL_WINDOW_TRIAL=a2000`.
+First report the proposed decision against the frozen M0 receipt. An existing
+band stop can be recovered if exactly one converged network loses over 33%
+of its active channels solely to zero eligible input, contributes a nonempty
+projection, and spans exactly the physical window. Require a mapped peer in
+that interval and a passing remaining band including inherited losses.
+Exclude that projection before accumulation and feedback, retaining the
+original counts, weight loss, coverage and cause masks. Ambiguity still stops.
+No change to timing, ALS, optical decisions, fit or table eligibility.
+Use the stable archive 1.1 mm M0 position only to measure coverage in a 10″
+radius. The archive 2 mm fit moved 48″. Inspect the three final maps and
+centroids together before deciding on use. Focused tests, Unity replay,
+broader gates, independent review and adoption are pending.
+
 ## POINT clock qualification for the 123425 brackets — 2026-12-12
 
 This candidate applies the [global UTC second decision](GLOBAL_CLOCK_RECONCILIATION_2026-12-12.md)

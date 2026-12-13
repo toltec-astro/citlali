@@ -1,6 +1,7 @@
 #include "../src/citlali/cli/point_weighted_bindings.h"
 #include "../src/citlali/cli/point_band_support.h"
 #include "../src/citlali/cli/point_local_window.h"
+#include "../src/citlali/cli/point_partial_window.h"
 #include "../src/citlali/cli/point_observation_pass.h"
 #include "../src/citlali/cli/point_cal_handoff.h"
 #include "../src/citlali/cli/map_file_ledger.h"
@@ -538,4 +539,115 @@ TEST(PointWindowReplay, RecognizesBothFrozenSurveyReceipts) {
         }
         EXPECT_EQ(matched,1);
     }
+}
+
+namespace {
+YAML::Node partial_fixture() {
+    using namespace citlali::cli::detail;
+    PointBandSupportNetwork bad{12,{1,2,3,4},{}, "rtc12",{{1,{12,16}}},100.,.004};
+    PointBandSupportNetwork good{11,{7,8,9},{}, "rtc11",bad.scans,100.,.004};
+    auto segments=YAML::Load(R"(
+- network: 12
+  scan: 1
+  converged: true
+  retained_samples: 4
+  mapped_windows: [[12,16,4]]
+  source_coverage: {mapped_core: 2, map_weight: 0.25}
+  window_support:
+    common_first: 12
+    common_past_last: 16
+    entered_channels: [1,2,3,4]
+    excluded:
+      - {channel: 1, reason: no-eligible-input, eligible_samples: 0}
+      - {channel: 2, reason: no-eligible-input, eligible_samples: 0}
+      - {channel: 3, reason: no-eligible-input, eligible_samples: 0}
+- {network: 11, scan: 1, retained_samples: 12, converged: true, mapped_windows: [[12,16,12]], window_support: {common_first: 12, common_past_last: 16, entered_channels: [7,8,9], excluded: []}}
+)");
+    auto r=point_band_support({bad,good},segments);
+    apply_point_local_disposition(r);
+    return r;
+}
+}
+
+TEST(PointPartialWindow, ReportThenOmitOnlyTheAffectedProjection) {
+    using namespace citlali::cli::detail;
+    auto r=partial_fixture();
+    EXPECT_TRUE(plan_point_partial_windows(r,false).empty());
+    EXPECT_EQ(r["status"].as<std::string>(),"stop-loss-fraction");
+    EXPECT_EQ(r["windows"][0]["partial_candidate_network"].as<int>(),12);
+    EXPECT_EQ(r["segments"][0]["source_coverage"]["mapped_core"].as<int>(),2);
+    EXPECT_EQ(plan_point_partial_windows(r,true),std::set<std::size_t>{0});
+    EXPECT_EQ(r["status"].as<std::string>(),"pass");
+    EXPECT_EQ(r["segments"][0]["source_coverage"]["mapped_core"].as<int>(),0);
+    EXPECT_EQ(r["segments"][0]["source_coverage"]["omitted_weight"].as<double>(),.25);
+    EXPECT_EQ(r["segments"][1]["mapped_windows"][0][2].as<int>(),12);
+    EXPECT_EQ(r["windows"][0]["networks"][0]["additional_excluded"].as<int>(),1);
+}
+
+TEST(PointPartialWindow, RefusesAmbiguousCoverageAndOtherFailures) {
+    using namespace citlali::cli::detail;
+    for (int i=0;i<7;++i) {
+        auto r=partial_fixture();
+        auto s=r["segments"][0];
+        if (i==0) s["window_support"]["common_first"]=11;
+        if (i==1) s["window_support"]["excluded"][0]["eligible_samples"]=1;
+        if (i==2) s["window_support"]["excluded"][0]["reason"]="other";
+        if (i==3) r["segments"][1]["mapped_windows"][0][2]=0;
+        if (i==4) r["segments"][1]["window_support"]["unclassified_failures"].push_back(1);
+        if (i==5) s["converged"]=false;
+        if (i==6) {
+            // Two inherited losses in the surviving network would leave 40% missing.
+            for(auto net:r["windows"][0]["networks"]) if(net["network"].as<int>()==11) {
+                net["entering"]=5;net["excluded"]=2;
+            }
+        }
+        EXPECT_TRUE(plan_point_partial_windows(r,true).empty()) << i;
+        EXPECT_EQ(r["status"].as<std::string>(),"stop-loss-fraction") << i;
+    }
+}
+
+TEST(PointPartialWindow, RemovesWeightAndValuesAndRenumbersFollowingMembers) {
+    using namespace citlali::cli::detail;
+    struct Member { std::size_t input_row,pixel; double coefficient; };
+    std::vector<Member> members{{0,2,1},{1,0,100},{2,1,300},{3,2,4}};
+    std::vector<double> values{5,99,99,8};
+    omit_point_segments({{0,1,{}},{1,3,{}},{3,4,{}}},{1},values,members);
+    EXPECT_EQ(values,(std::vector<double>{5,8}));
+    ASSERT_EQ(members.size(),2u);
+    EXPECT_EQ(members[1].input_row,1u);
+    EXPECT_EQ(members[1].pixel,2u);
+    EXPECT_EQ(members[1].coefficient,4.);
+    EXPECT_THROW(omit_point_segments({{1,2,{}}},{0},values,members),std::runtime_error);
+}
+
+TEST(PointPartialWindow, LeavesPassingAndZeroOutputWindowsAlone) {
+    using namespace citlali::cli::detail;
+    auto r=partial_fixture();
+    r["status"]="pass";
+    r["windows"][0]["status"]="pass";
+    EXPECT_TRUE(plan_point_partial_windows(r,true).empty());
+    EXPECT_EQ(r["segments"][0]["mapped_windows"][0][2].as<int>(),4);
+    auto z=window_fixture(false);
+    apply_point_local_disposition(z);
+    EXPECT_TRUE(plan_point_partial_windows(z,true).empty());
+    EXPECT_EQ(z["status"].as<std::string>(),"pass");
+}
+
+TEST(PointPartialWindow, Saved123426OnlyNetwork12Scan3Qualifies) {
+    using namespace citlali::cli::detail;
+    const auto *file=std::getenv("POINT_PARTIAL_CONTROL");
+    if (!file) GTEST_SKIP() << "Owner-supplied 123426 receipt";
+    auto r=YAML::LoadFile(file);
+    ASSERT_EQ(r["observation"].as<std::string>(),"obs:123426_0_2");
+    ASSERT_EQ(r["array"].as<std::string>(),"a2000");
+    ASSERT_EQ(r["cycle_index"].as<int>(),0);
+    EXPECT_TRUE(plan_point_partial_windows(r,false).empty());
+    EXPECT_EQ(r["status"].as<std::string>(),"stop-loss-fraction");
+    const auto omit=plan_point_partial_windows(r,true);
+    ASSERT_EQ(omit.size(),1u);
+    const auto s=r["segments"][*omit.begin()];
+    EXPECT_EQ(s["network"].as<int>(),12);
+    EXPECT_EQ(s["scan"].as<int>(),3);
+    EXPECT_EQ(s["omitted_members"].as<int>(),12192);
+    EXPECT_EQ(r["status"].as<std::string>(),"pass");
 }

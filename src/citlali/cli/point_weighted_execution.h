@@ -9,6 +9,7 @@
 #include "point_weighted_bindings.h"
 #include "point_band_support.h"
 #include "point_local_window.h"
+#include "point_partial_window.h"
 #include <citlali/core/pipeline/staged_output_directory.h>
 #include <citlali/core/utils/fits_handle.h>
 #include "point_recovery_bindings.h"
@@ -651,6 +652,14 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             for(std::size_t si=0;si<networks[ni].segments.size();++si)jobs.emplace_back(ni,si);
         }
         const bool local_support=window_support && !science;
+        const char *partial_band=std::getenv("POINT_PARTIAL_WINDOW_TRIAL");
+        const bool partial=local_support && partial_band && array==2 && weighted_arrays[array]==partial_band;
+        std::vector<citlali::cli::detail::PointSegmentRange> ranges;
+        if (partial) {
+            require(!comparison && !injected && map_network<0,"POINT partial trial requires ordinary weighted mapping");
+            ranges.reserve(jobs.size());
+            plan["partial_window_trial"]="converged-no-input-v1";
+        }
         std::map<std::int64_t,std::set<std::int64_t>> boundaries;
         if (local_support) for (const auto &n:networks) if (n.saved.array==array) {
             for (const auto &[scan,span]:n.scan_windows)
@@ -791,6 +800,12 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                             auto loss=point_noise_record(nd);loss["reason"]=n.cal_shortage[d] ?
                                 "no-cal-science-samples-after-readout-exclusions" : nd.window_exclusion;
                             loss["application_opportunities"]=nd.application_opportunities;
+                            if (partial && watch && cycle==0 && nd.eligible_count==0) {
+                                std::map<unsigned,std::size_t> causes;
+                                for (const auto slot:segment.slots) ++causes[s.cal_causes.at(d).at(slot)];
+                                for (const auto &[mask,count]:causes)
+                                    loss["cal_mask_counts"][std::to_string(mask)]=count;
+                            }
                             loss["channel"]=s.channels[d];loss["detector_id"]=s.detectors[d];
                             segment_support["excluded"].push_back(loss);
                         } else if (!nd.map_coefficient || (noise.cleaned.causes.col(d)==8).any()) {
@@ -869,15 +884,15 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 values.insert(values.end(),output.values.begin(),output.values.end());
                 for(std::size_t k=0;k<reference_values.size();++k)
                     reference_values[k].insert(reference_values[k].end(),output.reference_values[k].begin(),output.reference_values[k].end());
-                for(std::size_t d=0;d<output.contributed.size();++d)
+                if (partial) {
+                    require(ranges.size()==job,"POINT trial segment order differs");
+                    ranges.push_back({offset,values.size(),std::move(output.contributed)});
+                }
+                else for(std::size_t d=0;d<output.contributed.size();++d)
                     contributed_by_network[network_index][d]=contributed_by_network[network_index][d] || output.contributed[d];
                 plan["segments"].push_back(output.evidence);
             });
         record_phase("prepare_clean_and_project_"+weighted_arrays[array],array_clock,segment_report);
-        for(std::size_t ni=0;ni<networks.size();++ni)if(networks[ni].saved.array==array)
-            for(std::size_t d=0;d<contributed_by_network[ni].size();++d)if(contributed_by_network[ni][d]) {
-                ++contributors;plan["contributing_channels"][std::to_string(networks[ni].saved.network)].push_back(networks[ni].saved.channels[d]);
-            }
         if (window_support) {
             std::vector<citlali::cli::detail::PointBandSupportNetwork> rosters;
             for (std::size_t i=0; i<networks.size(); ++i) {
@@ -892,6 +907,20 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             }
             auto report=citlali::cli::detail::point_band_support(rosters,plan["segments"]);
             if(local_support) citlali::cli::detail::apply_point_local_disposition(report);
+            if (partial) {
+                require(ranges.size()==jobs.size(),"POINT trial segment count differs");
+                report["partial_window_trial"]="converged-no-input-v1";
+                const auto omit=citlali::cli::detail::plan_point_partial_windows(report,true);
+                for (const auto i:omit)
+                    require(ranges.at(i).end-ranges.at(i).first==report["segments"][i]["omitted_members"].as<std::size_t>(),
+                            "POINT omitted segment projection differs");
+                citlali::cli::detail::omit_point_segments(ranges,omit,values,members);
+                for(std::size_t i=0;i<ranges.size();++i) if(!omit.contains(i)) {
+                    auto &used=contributed_by_network[jobs[i].first];
+                    for(std::size_t d=0;d<used.size();++d) used[d]=used[d] || ranges[i].contributed.at(d);
+                }
+                report["projected_members_after_exclusion"]=members.size();
+            }
             report["schema"]="point-science-band-window-support/v1";
             report["policy"]=std::string(point_window_support_policy);
             for (const auto *name:{"observation","array","cycle_index","request_sha256"}) report[name]=plan[name];
@@ -911,6 +940,10 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             require(report["status"].as<std::string>()=="pass","PTC window support stop: "+
                     report["status"].as<std::string>()+"; "+path.string());
         }
+        for(std::size_t ni=0;ni<networks.size();++ni)if(networks[ni].saved.array==array)
+            for(std::size_t d=0;d<contributed_by_network[ni].size();++d)if(contributed_by_network[ni][d]) {
+                ++contributors;plan["contributing_channels"][std::to_string(networks[ni].saved.network)].push_back(networks[ni].saved.channels[d]);
+            }
         citlali::cli::detail::PointPhaseClock map_clock;
         const std::string domain="sha256:"+request_sha+":"+weighted_arrays[array]+":ordered-physical-PTC-support";
         const auto op=mapmaking::ForwardMapOperator::resolve(grid,domain,values.size(),std::move(members),{cut,{}});
