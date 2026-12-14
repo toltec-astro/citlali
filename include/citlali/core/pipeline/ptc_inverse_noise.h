@@ -2,6 +2,7 @@
 #include <citlali/core/pipeline/timestream_ptc_numerics.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace citlali::pipeline {
@@ -67,12 +68,20 @@ struct PtcInverseNoiseFruitResult {
     PtcInverseNoiseResult noise;
     PtcMatrix total;
     std::shared_ptr<const FruitResidual> residual;
+    // Full detector column, number of conflicting peers, subset with no
+    // shared samples. Valid only for this network and native segment.
+    struct OverlapLoss { std::size_t column, peers, zero_overlap; };
+    std::vector<OverlapLoss> overlap_losses;
 };
+inline constexpr char point_overlap_policy[]="point-pairwise-window-v1";
 // Native composition owns exact subtraction/add-back lineage. Each call learns
 // afresh from this immutable CAL-minus-current-model residual; a previous
 // cleaned product cannot substitute for that parent.
+// Only ordinary weighted POINT supplies the network-local channel numbers
+// in full detector order. Empty preserves the original strict solver.
 PtcInverseNoiseFruitResult inverse_noise_fruit(
     std::shared_ptr<const FruitResidual>,const PtcMask &source_free,
     PtcSolverRequest,std::string scope="", PointWeighting weighting=PointWeighting::inverse_noise,
-    PointWindowSupport window_support=PointWindowSupport::historical);
+    PointWindowSupport window_support=PointWindowSupport::historical,
+    std::span<const int> point_channels={});
 } // namespace citlali::pipeline

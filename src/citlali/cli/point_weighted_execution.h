@@ -652,6 +652,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             for(std::size_t si=0;si<networks[ni].segments.size();++si)jobs.emplace_back(ni,si);
         }
         const bool local_support=window_support && !science;
+        const bool point_overlap=local_support && !comparison && !injected && map_network<0;
         const bool partial=citlali::cli::detail::PointPartialWindowScope{
             window_support,science,weighted_arrays[array],comparison,injected.has_value(),map_network
         }.enabled();
@@ -779,7 +780,9 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 const auto residual=FruitResidual::subtract(identity+":CAL-minus-model",original,eligible,std::move(operand),std::move(model_supported));
                 PtcSolverRequest solver;solver.rank=rank;
                 auto result=inverse_noise_fruit(residual,source_free,solver,identity,weighting,
-                    window_support ? PointWindowSupport::per_band_33_percent_v1 : PointWindowSupport::historical);const auto &noise=result.noise;
+                    window_support ? PointWindowSupport::per_band_33_percent_v1 : PointWindowSupport::historical,
+                    point_overlap ? std::span<const int>(s.channels) : std::span<const int>{});
+                const auto &noise=result.noise;
                 PtcMapPublicationIdentity id{identity,identity+":apply","sha256:"+s.cal_sha,s.rtc_identity,n.processing_identity,s.observation_identity,
                     "scan="+std::to_string(segment.scan)+":"+identity,identity+":retained",s.network,array,solver.rank,s.detectors,segment.slots};
                 const auto q=PtcMapPublication::bind_verified_segment(std::move(id),std::move(result.total),noise.cleaned.causes,noise.fit.converged);
@@ -799,7 +802,13 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                         if (!nd.window_exclusion.empty()) {
                             auto loss=point_noise_record(nd);loss["reason"]=n.cal_shortage[d] ?
                                 "no-cal-science-samples-after-readout-exclusions" : nd.window_exclusion;
-                            loss["application_opportunities"]=nd.application_opportunities;
+                            if (nd.window_exclusion=="insufficient-pairwise-initialization-overlap") {
+                                const auto found=std::find_if(result.overlap_losses.begin(),result.overlap_losses.end(),
+                                    [d](const auto &entry){return entry.column==d;});
+                                require(found!=result.overlap_losses.end(),"POINT overlap evidence missing");
+                                loss["conflicting_peers"]=found->peers;
+                                loss["zero_overlap_peers"]=found->zero_overlap;
+                            } else loss["application_opportunities"]=nd.application_opportunities;
                             if (partial && watch && cycle==0 && nd.eligible_count==0) {
                                 std::map<unsigned,std::size_t> causes;
                                 for (const auto slot:segment.slots) ++causes[s.cal_causes.at(d).at(slot)];
@@ -835,6 +844,11 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     evidence["ordered_domain_sha256"]=domain.finish();
                 }
                 auto record_coverage=[&]() {
+                    if (!result.overlap_losses.empty()) {
+                        evidence["weighted_channels"]=std::count_if(noise.detectors.begin(),noise.detectors.end(),
+                            [](const auto &d){return d.map_coefficient.has_value();});
+                        evidence["mapped_channels"]=std::count(contributed.begin(),contributed.end(),true);
+                    }
                     for(std::size_t i=0;i<mapped.size();++i) if(mapped[i]) {
                         YAML::Node bin;bin.push_back(edges[i]);bin.push_back(edges[i+1]);bin.push_back(mapped[i]);
                         evidence["mapped_windows"].push_back(bin);
@@ -906,6 +920,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                                    n.scan_windows,n.grid_epoch,n.grid_tolerance});
             }
             auto report=citlali::cli::detail::point_band_support(rosters,plan["segments"]);
+            if (point_overlap) report["overlap_policy"]=std::string(point_overlap_policy);
             if(local_support) citlali::cli::detail::apply_point_local_disposition(report);
             if (partial) {
                 require(ranges.size()==jobs.size(),"POINT segment count differs");

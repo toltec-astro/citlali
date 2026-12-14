@@ -300,6 +300,88 @@ TEST(PtcInverseNoise, WindowSupportRemovesSparseDonorsBeforeLearningAndResetsNex
     }
 }
 
+namespace {
+const std::vector<int> overlap_channels{90,70,14,105,17,52,44,33};
+auto overlap_case(const PtcMask &mask, std::span<const int> channels,
+                  PtcSolverRequest solver=request(1)) {
+    const auto model=PtcMatrix::Constant(mask.rows(),mask.cols(),3.).eval();
+    const auto residual=FruitResidual::subtract("network:1:segment",fixture(),mask,model,mask);
+    return inverse_noise_fruit(residual,mask,solver,"segment",PointWeighting::inverse_noise,
+                               PointWindowSupport::per_band_33_percent_v1,channels);
+}
+}
+
+TEST(PointOverlap, HubRemovalMatchesExplicitMaskAndResetsNextWindow) {
+    auto mask=PtcMask::Ones(240,8).eval();
+    mask.col(0).setZero(); // compact columns no longer equal full columns
+    mask.bottomRows(120).col(2).setZero();
+    mask.topRows(120).col(4).setZero();
+    mask.topRows(119).col(7).setZero();
+    const auto strict=overlap_case(mask,{});
+    ASSERT_EQ(strict.noise.fit.stopping_reason,"insufficient-pairwise-initialization-overlap");
+    EXPECT_TRUE(strict.overlap_losses.empty());
+    const auto recovered=overlap_case(mask,overlap_channels);
+    ASSERT_EQ(recovered.overlap_losses.size(),1u);
+    const auto loss=recovered.overlap_losses.front();
+    EXPECT_EQ(loss.column,2u);
+    EXPECT_EQ(loss.peers,2u);
+    EXPECT_EQ(loss.zero_overlap,1u);
+    const auto &noise=recovered.noise;
+    ASSERT_TRUE(noise.fit.converged)<<noise.fit.stopping_reason;
+    EXPECT_EQ(noise.detectors[2].eligible_count,120u);
+    EXPECT_EQ(noise.detectors[2].window_exclusion,strict.noise.fit.stopping_reason);
+    EXPECT_EQ(noise.detectors[0].window_exclusion,"no-eligible-input");
+    EXPECT_FALSE(noise.detectors[2].map_coefficient);
+    EXPECT_TRUE((noise.cleaned.causes.col(2)!=0).all());
+    EXPECT_TRUE(recovered.total.col(2).isZero());
+    EXPECT_EQ(recovered.residual->eligible().col(2).count(),120);
+    mask.col(2).setZero();
+    const auto explicit_mask=overlap_case(mask,{});
+    EXPECT_DOUBLE_EQ((recovered.total-explicit_mask.total).norm(),0.);
+    for (int d=0;d<8;++d)
+        EXPECT_EQ(noise.detectors[d].map_coefficient,explicit_mask.noise.detectors[d].map_coefficient);
+    mask.setOnes();
+    const auto later=overlap_case(mask,overlap_channels);
+    EXPECT_TRUE(later.overlap_losses.empty());
+    EXPECT_TRUE(later.noise.detectors[2].map_coefficient);
+}
+
+TEST(PointOverlap, ExactBoundaryAndDeterministicTies) {
+    auto mask=PtcMask::Ones(240,8).eval();
+    mask.bottomRows(120).col(1).setZero();
+    mask.topRows(120).col(2).setZero();
+    // Equal support: channel 14 is lower than 70, despite coming second.
+    auto fit=overlap_case(mask,overlap_channels);
+    ASSERT_EQ(fit.overlap_losses.size(),1u);
+    EXPECT_EQ(fit.overlap_losses[0].column,2u);
+    mask(119,2)=1;
+    fit=overlap_case(mask,overlap_channels);
+    ASSERT_EQ(fit.overlap_losses.size(),1u);
+    EXPECT_EQ(fit.overlap_losses[0].column,1u);
+    EXPECT_EQ(fit.overlap_losses[0].zero_overlap,0u);
+    mask(118,2)=1;
+    EXPECT_TRUE(overlap_case(mask,overlap_channels).overlap_losses.empty());
+}
+
+TEST(PointOverlap, CannotHideBadIdentityOrUnrelatedSolverFailure) {
+    auto mask=PtcMask::Ones(240,8).eval();
+    auto solver=request();
+    solver.iteration_limit=1;
+    const auto failed=overlap_case(mask,overlap_channels,solver);
+    EXPECT_FALSE(failed.noise.fit.converged);
+    EXPECT_TRUE(failed.overlap_losses.empty());
+    mask.bottomRows(120).col(1).setZero();
+    mask.topRows(120).col(2).setZero();
+    auto duplicate=overlap_channels;
+    duplicate[1]=duplicate[2];
+    EXPECT_THROW(overlap_case(mask,duplicate),std::invalid_argument);
+    const auto retry=overlap_case(mask,overlap_channels,solver);
+    EXPECT_EQ(retry.overlap_losses.size(),1u);
+    EXPECT_FALSE(retry.noise.fit.converged);
+    EXPECT_EQ(retry.noise.fit.stopping_reason,"iteration-limit-not-converged");
+    EXPECT_EQ(retry.noise.cleaned.retained,0u);
+}
+
 TEST(PtcInverseNoise, WindowSupportRechecksPeerSupportAndPreservesNumericalFailures) {
     const auto policy=PointWindowSupport::per_band_33_percent_v1;
     auto x=fixture();

@@ -1,3 +1,35 @@
+## POINT window overlap candidate — 2026-12-14
+
+Grant requested a matched Mac replay of 151601 and control 151599 on clean
+`codex/point-overlap-20261214`, based on the paired reentry candidate
+`05b7c4b5f72339d86d5bc885088992b86f6d25ff`. Tier 2, one PTC module experiment.
+Preflight covered Engineering Governance, Timestream Successor Governance
+and Review and Conformance. Preserve native network time (ADR 0018), scan
+membership, RTC masks, source protection, optical selection, rank, FRUIT,
+weights and the existing per-band support decision.
+
+In Grant's Mac diagnostic `trial-p0vakx0u` the original M0 scan index 1
+had four pairs with no common samples on NW1 and twenty on NW4. Omitting NW1 channel
+14 and NW4 channel 23 in a separate fit restored 284 and 113 weighted
+detectors respectively. The diagnostic did not publish a map.
+
+For ordinary weighted POINT with window support, PTC responds only to the
+specific covariance initialization shortage. On the admitted network
+columns, connect pairs sharing fewer than two eligible native rows. Remove
+the highest remaining degree first, then prefer removing fewer samples,
+then lower channel number. Undo redundant removals in reverse order.
+Recompute donor support, noise and cleaning once from the original segment
+residual. Record losses in the band receipt and preserve failures. Start
+fresh each segment and pass. No changes to SCIENCE, BEAM or injected,
+isolated-network and weighting-comparison diagnostics. Extra work and a
+second temporary fit are confined to this failure path.
+
+Compare the two paired-reentry arms against their saved Mac controls.
+Check input and time identity, M0 masks and weights, later re-entry, losses,
+three-band tables and archive centroid distances. Focused Mac tests, matched
+replays, broader regression, Unity qualification and independent exact-SHA
+review are pending. No integration, production activation or push.
+
 ## POINT 151601 paired reentry trial — 2026-12-13
 
 Grant requested a matched 151601 replay with 151599 as control on clean

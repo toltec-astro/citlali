@@ -2,7 +2,9 @@
 #include <citlali/core/pipeline/fruit_cycle.h>
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace citlali::pipeline {
 namespace {
@@ -105,9 +107,8 @@ std::vector<PtcDetectorNoiseEvidence> reference_noise(const PtcMatrix &values,
     }
     return evidence;
 }
-// Count only conditions that can be established from the masks. A failed
-// numerical fit, ambiguous pairwise overlap or constant reference is never
-// reinterpreted as detector-local scarcity.
+// This screen handles individual shortages. Pairwise overlap is assessed
+// separately on actual fit columns, after reference qualification.
 void exclude_short_windows(PtcMask &admitted, const PtcMask &source_free,
     const PtcSolverRequest &request, std::vector<PtcDetectorNoiseEvidence> &removed) {
     for (;;) {
@@ -245,11 +246,99 @@ PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
     return out;
 }
 
+namespace {
+// Only reached on the covariance initializer's support failure. Learn from
+// the exact compact mask (after reference qualification), never the source
+// training mask. One good partner cannot repair a different disjoint pair.
+std::vector<PtcInverseNoiseFruitResult::OverlapLoss> point_overlap_losses(
+    const PtcInverseNoiseResult &original, std::span<const int> channels) {
+    const auto &cols=original.fit_columns;
+    const auto &mask=original.prepared.eligible;
+    const auto count=cols.size();
+    if (mask.cols()!=static_cast<Eigen::Index>(count) ||
+        std::set<int>(channels.begin(),channels.end()).size()!=channels.size())
+        throw std::invalid_argument("POINT overlap channel identity differs");
+    std::vector<std::vector<std::size_t>> edges(count);
+    std::vector<std::size_t> zeros(count),degree(count),order;
+    for (std::size_t i=0;i<count;++i) {
+        if (mask.col(i).count()<2) throw std::logic_error("POINT unsupported covariance diagonal");
+        for (std::size_t j=0;j<i;++j) {
+            int common=0;
+            for (Eigen::Index t=0;t<mask.rows() && common<2;++t)
+                if (mask(t,i) && mask(t,j)) ++common;
+            if (common>=2) continue;
+            edges[i].push_back(j);
+            edges[j].push_back(i);
+            if (!common) {++zeros[i];++zeros[j];}
+        }
+    }
+    // Same deterministic greedy cover as the diagnostic. Break ties by
+    // fewer eligible samples then lower channel, independent of column order.
+    auto tie=[&](std::size_t i) {
+        return std::pair{original.detectors[cols[i]].eligible_count,channels[cols[i]]};
+    };
+    std::vector<bool> held(count,false);
+    for (std::size_t i=0;i<count;++i) degree[i]=edges[i].size();
+    for (;;) {
+        std::size_t best=count;
+        for (std::size_t i=0;i<count;++i) {
+            if (held[i] || !degree[i]) continue;
+            if (best==count || degree[i]>degree[best] ||
+                (degree[i]==degree[best] && tie(i)<tie(best))) best=i;
+        }
+        if (best==count) break;
+        held[best]=true;
+        order.push_back(best);
+        for (const auto j:edges[best]) if (!held[j]) --degree[j];
+    }
+    if (order.empty()) throw std::logic_error("POINT overlap failure without a conflicting pair");
+    // Reinstate every redundant choice. This guarantees inclusion minimality,
+    // not global minimum cardinality for arbitrary conflict graphs.
+    std::vector<PtcInverseNoiseFruitResult::OverlapLoss> losses;
+    for (auto it=order.rbegin();it!=order.rend();++it) {
+        const auto i=*it;
+        if (std::all_of(edges[i].begin(),edges[i].end(),[&](auto j){return held[j];}))
+            held[i]=false;
+        else losses.push_back({cols[i],edges[i].size(),zeros[i]});
+    }
+    return losses;
+}
+}
+
 PtcInverseNoiseFruitResult inverse_noise_fruit(std::shared_ptr<const FruitResidual> residual,
-    const PtcMask &source_free,PtcSolverRequest request,std::string scope,PointWeighting weighting,PointWindowSupport window_support) {
+    const PtcMask &source_free,PtcSolverRequest request,std::string scope,PointWeighting weighting,
+    PointWindowSupport window_support,std::span<const int> point_channels) {
     if(!residual)throw std::invalid_argument("PTC inverse noise requires an exact FRUIT residual");
+    if (!point_channels.empty() && (window_support!=PointWindowSupport::per_band_33_percent_v1 ||
+        weighting!=PointWeighting::inverse_noise || point_channels.size()!=std::size_t(residual->values().cols())))
+        throw std::invalid_argument("POINT overlap requires ordinary weighted window support and full channels");
     PtcInverseNoiseFruitResult out;out.residual=std::move(residual);
-    out.noise=inverse_noise_ptc(out.residual->values(),out.residual->eligible(),source_free,request,std::move(scope),weighting,window_support);
+    auto learn=[&](const PtcMask &mask) {
+        return inverse_noise_ptc(out.residual->values(),mask,source_free,request,scope,weighting,window_support);
+    };
+    out.noise=learn(out.residual->eligible());
+    if (!point_channels.empty() && !out.noise.fit.converged &&
+        out.noise.fit.stopping_reason=="insufficient-pairwise-initialization-overlap") {
+        out.overlap_losses=point_overlap_losses(out.noise,point_channels);
+        PtcMask admitted=out.residual->eligible();
+        for (const auto &loss:out.overlap_losses) admitted.col(loss.column).setZero();
+        // Relearn donors, variances and basis once from the original residual.
+        // A new shortage, rank failure or nonconvergence retains its own cause.
+        auto retry=learn(admitted);
+        for (const auto &loss:out.overlap_losses) {
+            const auto d=loss.column;
+            const auto &before=out.noise.detectors[d];
+            auto &after=retry.detectors[d];
+            if (after.window_exclusion!="no-eligible-input" || after.map_coefficient ||
+                (retry.cleaned.causes.col(d)==0).any())
+                throw std::logic_error("POINT overlap exclusion leaked into cleaning");
+            after.window_exclusion=after.reference_reason=out.noise.fit.stopping_reason;
+            after.eligible_count=before.eligible_count;
+            after.source_free_count=before.source_free_count;
+            after.reference_count=before.reference_count;
+        }
+        out.noise=std::move(retry);
+    }
     out.total=PtcMatrix::Zero(out.noise.cleaned.values.rows(),out.noise.cleaned.values.cols());
     for(Eigen::Index t=0;t<out.total.rows();++t)for(Eigen::Index d=0;d<out.total.cols();++d)
         if(out.noise.cleaned.causes(t,d)==0) {
