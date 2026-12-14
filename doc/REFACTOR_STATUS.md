@@ -1,3 +1,35 @@
+## POINT mixed support losses in a failed network window — 2026-12-14
+
+Grant requested this Tier 2 follow-up on the clean POINT module worktree
+`point-overlap-20261214/citlali-refactor`, branch `codex/point-overlap-20261214`,
+parent `cf2b7efbad8d224a44b2e681f6025be233a9d6b9`. Preflight covered
+Engineering Governance, Timestream Successor Governance, Review and Conformance
+and the Dec 12 and 13 POINT baselines. Grant owns all execution.
+
+The parent passed 45 focused Mac checks and reproduced the 151599 table.
+151601 M0 recovered NW1 and NW4, then stopped at 1.4 mm. NW8 had one inherited
+exclusion, two diagnosed support shortages and 35 iteration-limit losses.
+The zero-output classifier admitted only zero-input exclusions. Repair this
+in the POINT disposition of PTC evidence. Keep the estimator unchanged.
+
+Only ordinary weighted POINT can pair identified support shortages with
+iteration exhaustion. Require the exact channel roster, zero output, evidence
+for each cause and an actual mapped peer in the same time window. Preserve
+the 33% test on the remaining networks, including inherited losses. Report
+losses including the whole omitted network separately. Unknown causes and
+inconsistent evidence cannot enable continuation. No change to the separate
+2 mm partial-projection rule, SCIENCE, BEAM, timing, masks, weights or fits.
+Work is confined to support receipts on failed windows, with no additional
+timestream buffers. Source coverage is a diagnostic only.
+
+Use the incremental Mac Spack CLI and frozen POINT launcher. Require moving
+mask and both-slew native pointing fixtures (ADR 0018), support regressions
+including the saved NW8 failure, and paired recovery on 151601 and 151599.
+Compare native times, calibrated inputs, coverage, centroids and final table
+eligibility. Focused tests, replays, broader gates, Unity qualification and
+independent exact-revision review remain pending. No integration, push,
+production activation or cleanup.
+
 ## POINT window overlap candidate — 2026-12-14
 
 Grant requested a matched Mac replay of 151601 and control 151599 on clean

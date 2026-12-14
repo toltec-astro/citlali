@@ -921,7 +921,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             }
             auto report=citlali::cli::detail::point_band_support(rosters,plan["segments"]);
             if (point_overlap) report["overlap_policy"]=std::string(point_overlap_policy);
-            if(local_support) citlali::cli::detail::apply_point_local_disposition(report);
+            if(local_support) citlali::cli::detail::apply_point_local_disposition(report,point_overlap);
             if (partial) {
                 require(ranges.size()==jobs.size(),"POINT segment count differs");
                 report["partial_window_policy"]=citlali::cli::detail::point_partial_window_policy;

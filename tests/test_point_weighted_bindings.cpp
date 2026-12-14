@@ -539,6 +539,133 @@ YAML::Node window_fixture(bool exhaustion) {
 }
 }
 
+namespace {
+YAML::Node mixed_fixture(unsigned lost=0) {
+    using namespace citlali::cli::detail;
+    auto original=window_fixture(true);
+    auto segments=original["segments"];
+    auto bad=segments[0];
+    bad["rank"]=4;
+    auto support=bad["window_support"];
+    support["scheduled_slots"]=20;
+    support["entered_channels"]=std::vector<int>{1,2,90,308};
+    support["excluded"]=YAML::Load(R"(
+- {channel: 90, eligible_samples: 11, source_free_samples: 0, reference_samples: 0, remaining_samples: 0,
+   reason: insufficient-source-free-reference-pairs, reference_reason: insufficient-source-free-reference-pairs,
+   remaining_reason: reference-noise-unavailable, reference_variance: ~, remaining_variance: ~,
+   cleaning_coefficient: ~, map_coefficient: ~}
+- {channel: 308, eligible_samples: 9, source_free_samples: 7, reference_samples: 7, remaining_samples: 0,
+   reason: insufficient-pairwise-initialization-overlap, reference_reason: insufficient-pairwise-initialization-overlap,
+   remaining_reason: reference-noise-unavailable, reference_variance: ~, remaining_variance: ~,
+   cleaning_coefficient: ~, map_coefficient: ~, conflicting_peers: 2, zero_overlap_peers: 1}
+)");
+    PointBandSupportNetwork failed{8,{1,2,90,308},{106},"rtc8",{{1,{12,16}}},100.,.004};
+    PointBandSupportNetwork good{9,{},{},"rtc9",failed.scans,100.,.004};
+    for(unsigned i=0;i<100;++i) (i<lost ? good.inherited : good.entered).push_back(int(i));
+    segments[1]["window_support"]["entered_channels"]=good.entered;
+    return point_band_support({failed,good},segments);
+}
+}
+
+TEST(PointMixedWindow, KeepsGuardOnSurvivingRosterAndCountsWholeNetworkOnce) {
+    using namespace citlali::cli::detail;
+    auto r=mixed_fixture(33);
+    EXPECT_FALSE(point_local_zero(r["segments"][0]));
+    apply_point_local_disposition(r,true);
+    ASSERT_EQ(r["status"].as<std::string>(),"pass");
+    auto w=r["windows"][0];
+    EXPECT_EQ(w["historical_status"].as<std::string>(),"stop-unclassified-failure");
+    EXPECT_EQ(w["remaining_entering"].as<int>(),100);
+    EXPECT_EQ(w["remaining_excluded"].as<int>(),33);
+    EXPECT_EQ(w["excluded_including_local_networks"].as<int>(),38);
+    auto high=mixed_fixture(34);
+    apply_point_local_disposition(high,true);
+    EXPECT_NE(high["status"].as<std::string>(),"pass");
+    auto gap=mixed_fixture();
+    gap["segments"][1]["mapped_windows"][0][2]=0;
+    apply_point_local_disposition(gap,true);
+    EXPECT_NE(gap["status"].as<std::string>(),"pass");
+}
+
+TEST(PointMixedWindow, RefusesUnknownInconsistentAndIncompleteEvidence) {
+    using namespace citlali::cli::detail;
+    for(int fault=0;fault<9;++fault) {
+        auto r=mixed_fixture();
+        auto s=r["segments"][0];
+        auto w=s["window_support"];
+        auto x=w["excluded"];
+        switch(fault) {
+        case 0: x[0]["reason"]="unknown";break;
+        case 1: x[0]["reference_samples"]=3;break;
+        case 2: x[1]["zero_overlap_peers"]=3;break;
+        case 3: x[1]["map_coefficient"]=1.;break;
+        case 4: x[1]["channel"]=90;break;
+        case 5: w["unclassified_failures"].remove(std::size_t{1});break;
+        case 6: s["mapped_channels"]=1;break;
+        case 7: s["stopping_reason"]="objective-nonfinite-or-increased";break;
+        case 8: w["unclassified_failures"][1]["fit_stopping_reason"]="numerical-failure";break;
+        }
+        apply_point_local_disposition(r,true);
+        EXPECT_NE(r["status"].as<std::string>(),"pass")<<fault;
+    }
+}
+
+TEST(PointMixedWindow, ChecksSupportCountsAgainstEachKnownCause) {
+    using namespace citlali::cli::detail;
+    auto r=mixed_fixture();
+    auto s=r["segments"][0];
+    auto w=s["window_support"];
+    auto x=w["excluded"][0];
+    auto set=[&](const char *reason,int count) {
+        x["reason"]=reason;x["reference_reason"]=reason;
+        for(auto key:{"eligible_samples","source_free_samples","reference_samples"})x[key]=count;
+    };
+    set("insufficient-observed-als-basis-update-rows",3);
+    EXPECT_TRUE(point_window_shortage(x,s));
+    set("insufficient-observed-als-basis-update-rows",4);
+    EXPECT_FALSE(point_window_shortage(x,s));
+    set("insufficient-source-free-map-variance-opportunities",6);
+    x["application_opportunities"]=1;
+    EXPECT_TRUE(point_window_shortage(x,s));
+    x["application_opportunities"]=2;
+    EXPECT_FALSE(point_window_shortage(x,s));
+    set("insufficient-segment-rows-for-centered-rank",4);
+    EXPECT_FALSE(point_window_shortage(x,s));
+    w["scheduled_slots"]=4;
+    EXPECT_TRUE(point_window_shortage(x,s));
+    set("no-cal-science-samples-after-readout-exclusions",0);
+    x["reference_reason"]="no-eligible-input";
+    EXPECT_TRUE(point_window_shortage(x,s));
+    x["eligible_samples"]=1;
+    EXPECT_FALSE(point_window_shortage(x,s));
+}
+
+TEST(PointMixedWindow, ReplaysOriginal151601Failure) {
+    using namespace citlali::cli::detail;
+    const auto *file=std::getenv("POINT_MIXED_CONTROL");
+    if (!file) GTEST_SKIP() << "Owner-supplied 151601 M0 receipt";
+    auto r=YAML::LoadFile(file);
+    ASSERT_EQ(r["observation"].as<std::string>(),"obs:151601_0_2");
+    ASSERT_EQ(r["array"].as<std::string>(),"a1400");
+    ASSERT_EQ(r["cycle_index"].as<int>(),0);
+    ASSERT_EQ(r["status"].as<std::string>(),"stop-unclassified-failure");
+    apply_point_local_disposition(r,true);
+    ASSERT_EQ(r["status"].as<std::string>(),"pass");
+    int found=0;
+    for(const auto &w:r["windows"]) for(const auto &n:w["networks"]) {
+        if(!n["local_exclusion"])continue;
+        ++found;
+        EXPECT_EQ(w["scan"].as<int>(),1);
+        EXPECT_EQ(n["network"].as<int>(),8);
+        EXPECT_EQ(w["entering"].as<int>(),201);
+        EXPECT_EQ(w["excluded"].as<int>(),14);
+        EXPECT_EQ(w["remaining_entering"].as<int>(),163);
+        EXPECT_EQ(w["remaining_excluded"].as<int>(),11);
+        EXPECT_EQ(w["excluded_including_local_networks"].as<int>(),49);
+    }
+    EXPECT_EQ(found,1);
+}
+
 TEST(PointLocalWindow, AccountsForBothZeroOutputReasonsAndKeepsHistoricalDecision) {
     using namespace citlali::cli::detail;
     for(bool exhausted:{true,false}) {
