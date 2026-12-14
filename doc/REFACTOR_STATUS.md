@@ -1,3 +1,31 @@
+## Combined horizontal POINT candidate for 131228 — 2026-12-14
+
+Grant requested this Tier 2 POINT module increment on clean
+`codex/point-overlap-20261214` in `point-overlap-20261214/citlali-refactor`
+at local development baseline `44a649b9aa9496b8d1e9e64d8f25f15d2c6053b4`.
+Preflight covered Engineering Governance, Timestream Successor Governance,
+Review and Conformance, ADR 0018 and the [selected recipe](../validation/point_baseline_2026-12-14/README.md).
+Grant owns all builds, tests, transfers and reductions.
+
+Bring the optical RTC arm of `92592fdbf3699cb5d9d2c325ed50f8aa2d9ca2bc`
+into the configured POINT candidate. Keep paired reentry for unresolved
+events and use the stricter optical treatment on recovered planet crossings.
+The survey input adapter owns the four known telescope repairs and their
+provenance. Preserve original files, per-network occurrences, x/r validity,
+time, APT assignments, native AST projection in arcsec and the 33% rule.
+One additional native track per active planet network, temporary detector
+geometry and derived March input files are expected. No new science veto,
+SCIENCE or BEAM change. Stop on ambiguous bindings or unverified timing.
+
+Require incremental Mac Spack qualification including both slew directions,
+phase and gap tests at the mask and map, optical vetoes, reentry, overlap
+and mixed-window cases, plus March and ordinary input controls. Replay
+131228 with no special clock or planet treatment. Compare RTC losses
+to the original survey and record the table outcome. All runtime results,
+combined planet and March map checks, broader gates, Unity qualification
+and independent exact-revision review are pending. No integration,
+publication, production activation or cleanup.
+
 ## POINT development baseline selected — 2026-12-14
 
 Grant selected the [paired recovery and network-window recipe](../validation/point_baseline_2026-12-14/README.md)

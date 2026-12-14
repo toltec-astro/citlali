@@ -262,6 +262,65 @@ TEST(ForwardMap, SourceOffsetZeroAndDetectorRotationSign) {
 }
 
 #include "../src/citlali/cli/point_native_schedule.h"
+#include <citlali/core/pipeline/rtc_point_bright.h>
+
+TEST(PointBright, ProtectionUsesNetworkTimeOnBothSlews) {
+    auto pair=[](double a,double b){Eigen::VectorXd v(2);v<<a,b;return v;};
+    for(bool forward:{true,false}) {
+        NativeTelescopeData d;
+        d["TelTime"]=pair(0,1);
+        d["TelAzAct"]=forward?pair(.4,.402):pair(.402,.4);
+        d["SourceAz"]=pair(.4,.4);
+        d["TelElAct"]=d["SourceEl"]=pair(.6,.6);
+        d["TelAzCor"]=d["TelElCor"]=pair(0,0);
+        const RawTelescopeTrajectory trajectory(d);
+        const NativePointingOffsetModel offsets({{"az",pair(0,0)},{"alt",pair(0,0)}},pair(0,1));
+        for(double phase:{0.,.025}) {
+            const double t=(forward?.09:.89)+phase;
+            const std::array<double,4> native{-.1,t,t+.04,1.1};
+            const auto s=point_bright::schedule(trajectory,offsets,7,11,
+                [&](auto i){return native.at(i-7);});
+            ASSERT_TRUE(s.sky);
+            EXPECT_FALSE(s.has(7));EXPECT_FALSE(s.has(10));
+            ASSERT_TRUE(s.has(8));ASSERT_TRUE(s.has(9));
+            const auto xy=s.sky->detector_tangent_deg(0,0);
+            point_bright::Sample p{t,3600*xy(0,0),3600*xy(0,1),0,0};
+            EXPECT_EQ(point_bright::inside(p,35.),forward?(phase==0):(phase>0));
+        }
+    }
+}
+
+TEST(PointBright, PreserveIndependentVetoesAndControl) {
+    using namespace point_bright;
+    for(auto arm:{Arm::standard,Arm::spatial,Arm::optical}) {
+        EXPECT_FALSE(retain(arm,eligible(Reason::optical,true,true,true)));
+        EXPECT_FALSE(retain(arm,eligible(Reason::optical,false,false,true)));
+        EXPECT_FALSE(retain(arm,eligible(Reason::optical,false,true,false)));
+        for(auto reason:{Reason::outside,Reason::incomplete,Reason::unknown})
+            EXPECT_FALSE(retain(arm,reason));
+        EXPECT_EQ(retain(arm,Reason::optical),arm!=Arm::standard);
+        EXPECT_EQ(retain(arm,Reason::spatial_only),arm==Arm::spatial);
+    }
+}
+
+TEST(PointBright, OpticalRequiresResolvedPeakAndConsistentPair) {
+    using namespace point_bright;
+    for(double sign:{-1.,1.}) {
+        std::vector<Sample> p;
+        for(int i=-8;i<=8;++i) {
+            double beam=sign*20*std::exp(-2.772588722239781*i*i/25.);
+            p.push_back({i*.008192,sign*i,0,beam+.1*i,0});
+        }
+        EXPECT_TRUE(resembles_crossing(p,5,1,1,4,13));
+        EXPECT_FALSE(resembles_crossing(p,5,1,1,1,5));
+        p[5].r=200;
+        EXPECT_FALSE(resembles_crossing(p,5,1,1,4,13));
+        p[5].r=0;p[8].x=200;
+        EXPECT_FALSE(resembles_crossing(p,5,1,1,4,13));
+        p[8].time=p[7].time;
+        EXPECT_FALSE(resembles_crossing(p,5,1,1,4,13));
+    }
+}
 #include "../src/citlali/cli/cal_ast_frame.h"
 
 TEST(PointSourceFrame, VaryingNeptune137574HeaderCannotSupplyACelestialCenter) {

@@ -52,6 +52,7 @@
 #include <variant>
 #include "rtc_multidetector_bindings.h"
 #include <citlali/core/pipeline/timestream_rtc_output_grid.h>
+#include <citlali/core/pipeline/rtc_point_bright.h>
 #include <citlali/core/pipeline/timestream_cal_rtc_source.h>
 #include <citlali/core/pipeline/timestream_rtc_disturbance_exclusion.h>
 #include <bit>
@@ -151,6 +152,8 @@ struct SharedObservationPreparation {
   CalObservationInput cal;
   TelescopeInput telescope;
   std::shared_ptr<const AstScanMotionProduct> motion;
+  std::optional<CalObservationInput> bright_track;
+  std::string bright_arm;
   mutable std::mutex netcdf_io;
 };
 }
@@ -523,6 +526,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     std::vector<NativeReadoutDetectorBinding> detectors;
     std::vector<double> factors;
     std::vector<bool> peer_good;
+    std::vector<std::pair<double,double>> bright_geometry;
     for(std::size_t d=0;d<channels.size();++d) {
       auto binding=all_detectors.at(channels[d]);binding.storage_column=d;
       detectors.push_back(std::move(binding));
@@ -530,6 +534,14 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           [&](const auto &a){return a.network==nw && a.channel==channels[d];});
       require(aptrow!=verified.apt.rows.end() && aptrow->array==health_array,"projection must bind exact within-network APT array rows");
       factors.push_back(field(*aptrow,"flxscale"));
+      if(common && common->bright_track) {
+        const auto edge=std::find_if(relation.bindings().begin(),relation.bindings().end(),
+            [&](const auto &b){return b.network==nw && b.channel==channels[d];});
+        require(edge!=relation.bindings().end() && edge->output_uid==aptrow->uid,"POINT crossing APT differs");
+        if(edge->disposition==apt::RelationDisposition::matched && tune.valid[channels[d]])
+          bright_geometry.emplace_back(field(*aptrow,"x_t"),field(*aptrow,"y_t"));
+        else bright_geometry.emplace_back(NAN,NAN);
+      }
       peer_good.push_back(field(*aptrow,"flag")==0 && field(*aptrow,"flag2")==0);
     }
     if(support_pass && support_pass->frozen) {
@@ -853,6 +865,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     receipt["observation"]=obs;receipt["network"]=nw;receipt["rows"]=rows;
     receipt["source_protection_authority"]=protection_authority;
     receipt["source_protection"]="explicit-empty-protected-region";
+    if(common && common->bright_track)receipt["point_event_treatment_trial"]=common->bright_arm;
     receipt["astronomical_signal_retained"]=true;
     receipt["original_parent"]=mapping->paired_xr_record_id;
     receipt["automatic_spike_admission"]=false;receipt["production_filtering_active"]=false;
@@ -1060,6 +1073,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         donors[donor->event().detector].push_back(donor);
       }
       std::shared_ptr<const RtcEventTreatmentDecision> decision;
+      std::optional<point_bright::Schedule> bright_schedule;
       if(recovered_scans){
         std::vector<RtcDonorDetectorFacts> factor_facts;
         const auto &authority=apt_identity;
@@ -1072,9 +1086,23 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           f.factor_support={axis->first_native_row(),axis->past_last_native_row()};
           factor_facts.push_back(std::move(f));
         }
+        std::optional<point_bright::Plan> bright;
+        if(common && common->bright_track) {
+          require(support_pass && citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan),
+                  "Bright trial requires configured POINT window support");
+          const auto &track=*common->bright_track;
+          bright_schedule=point_bright::schedule(*track.trajectory,*track.offsets,
+              axis->first_native_row(),axis->past_last_native_row(),
+              [&](auto row){return axis->native_identity(row).reconstructed_time_unix_sec();});
+          const auto mode=common->bright_arm=="standard"?point_bright::Arm::standard:
+                          common->bright_arm=="spatial"?point_bright::Arm::spatial:point_bright::Arm::optical;
+          bright=point_bright::consider(mode,*transient,*event_evidence,nw,*bright_schedule,
+              bright_geometry,weighted_source_radii.at(health_array),weighted_beams.at(health_array),
+              rtc_event_assessment_detail::merge(recovered_scans->projection.native_outside_processing));
+        }
         decision=RtcEventTreatmentDecision::consider(events,transient,std::move(factor_facts),authority,
           "mJy/beam/xs",{{nw,recovered_scans->projection.native_outside_processing}},val,2000,declared_contaminant,point_rejection,
-          reentry_interval);
+          reentry_interval,bright?&*bright:nullptr);
         selected.facts=decision->facts_handle();
         YAML::Node decisions(YAML::NodeType::Sequence);
         for(const auto &r:decision->records()){
@@ -1085,7 +1113,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           n["seed_earlier_row"]=spikes->candidates()[events->evidence_handle()->events()[r.event].seed].earlier_row;
           n["origin_unix_seconds"]=events->evidence_handle()->events()[r.event].origin;
           constexpr std::array names{"isolated-admission-unavailable","admitted-level-shift",
-            "no-resolved-excursion","unresolved-extent","accepted-declared-contaminant"};
+            "no-resolved-excursion","unresolved-extent","accepted-declared-contaminant","retained-point-crossing"};
           n["class"]=names.at(static_cast<std::size_t>(r.disposition));
           n["affected"]=range(r.affected);n["operation_unavailable"]=range(r.operation_unavailable);
           n["seeded_excursion"]=r.seeded_excursion;n["recovered"]=r.recovered;n["background_available"]=r.background_available;
@@ -1181,6 +1209,22 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         const auto &grid=spectral->network(nw);
         auto &pass=*support_pass;
         auto &report=pass.receipt;
+        if(bright_schedule && (!pass.frozen || pass.final_run)) {
+          require(decision && bright_schedule->sky,"Missing native POINT trial track or decisions");
+          auto audit=report["bright_point_v1"][pass.final_run?"final":"initial"];
+          audit["arm"]=common->bright_arm;
+          audit["radius_arcsec"]=weighted_source_radii.at(health_array);
+          audit["fwhm_arcsec"]=weighted_beams.at(health_array);
+          audit["events"]=decision->records().size();
+          std::array<std::size_t,point_bright::reasons.size()> counts{};
+          std::size_t kept=0;
+          for(const auto &ev:decision->records()) {
+            ++counts.at(static_cast<std::size_t>(ev.bright_reason));
+            if(ev.disposition==RtcEventTreatmentClass::retained_point_crossing)++kept;
+          }
+          for(std::size_t j=0;j<counts.size();++j)audit[point_bright::reasons[j]]=counts[j];
+          audit["retained_events"]=kept;
+        }
         if(reentry_interval && (!pass.frozen || pass.final_run)) {
           require(bool(decision),"POINT reentry trial lacks event decisions");
           auto audit=report["paired_reentry_v1"];
@@ -1832,8 +1876,19 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     }
     write_yaml(output_layout.root()/"PREPARED.yaml",record);return 0;
   }
+  std::optional<CalObservationInput> bright_track;
+  std::string bright_arm;
+  if(const char *arm=std::getenv("CITLALI_POINT_BRIGHT_TRIAL");
+      arm && citlali::cli::detail::configured_point_scope(cfg,scope.observation,scope.subobservation,scope.scan)) {
+    bright_arm=arm;
+    const char *bound=std::getenv("CITLALI_POINT_BRIGHT_OBS");
+    require(bound && std::to_string(scope.observation)==bound,"POINT crossing trial observation mismatch");
+    require(bright_arm=="standard" || bright_arm=="spatial" || bright_arm=="optical",
+            "Unknown POINT crossing treatment");
+    bright_track=prepare_cal_observation(cfg,scope,true,&processing.grid);
+  }
   SharedObservationPreparation common{verified,relation,std::move(processing),
-      std::move(cal),std::move(telescope),std::move(motion)};
+      std::move(cal),std::move(telescope),std::move(motion),std::move(bright_track),std::move(bright_arm)};
   trace.mark("shared_observation_preparation_complete");
   if(point_cal) {
     for(std::size_t i=0;i<ids.size();++i) {

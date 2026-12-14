@@ -2,12 +2,13 @@
 #include <citlali/core/pipeline/timestream_rtc_donor_fill.h>
 #include <citlali/core/pipeline/rtc_point_run_selection.h>
 #include <citlali/core/pipeline/rtc_point_reentry.h>
+#include <citlali/core/pipeline/rtc_point_bright_plan.h>
 
 namespace citlali::pipeline {
 
 enum class RtcEventTreatmentClass : std::uint8_t {
     isolated_admission_unavailable, admitted_level_shift,
-    no_resolved_excursion, unresolved_extent, accepted_declared_contaminant
+    no_resolved_excursion, unresolved_extent, accepted_declared_contaminant, retained_point_crossing
 };
 
 // Test-only truth attached to an explicitly modified parent. This is neither a
@@ -27,6 +28,7 @@ struct RtcEventTreatmentRecord {
     RtcEventTreatmentClass disposition=RtcEventTreatmentClass::isolated_admission_unavailable;
     RtcEventRange affected, operation_unavailable;
     std::optional<point_reentry::Decision> reentry;
+    point_bright::Reason bright_reason=point_bright::Reason::unknown;
     std::vector<std::size_t> cohort_coincident_events;
     bool recovered=false, source_outside=false, background_available=false, seeded_excursion=false;
     bool target_domain_available=false;
@@ -48,7 +50,8 @@ public:
         std::shared_ptr<const ValSnapshot> snapshot, std::uint64_t id,
         std::optional<RtcDeclaredContaminant> truth=std::nullopt,
         std::shared_ptr<const RtcPointRunSelectionPlan> point_rejection={},
-        std::optional<double> point_reentry_interval_sec=std::nullopt) {
+        std::optional<double> point_reentry_interval_sec=std::nullopt,
+        const point_bright::Plan *bright=nullptr) {
         if(!events || !transients || !snapshot || !id ||
             events->original_screening_handle()->evidence_handle().get()!=transients->screening_handle()->evidence_handle().get() ||
             events->evidence_handle().get()!=&transients->jump_plan_handle()->admission_handle()->assessment() ||
@@ -78,6 +81,9 @@ public:
             }
         }
         const auto evidence=events->evidence_handle();const auto &spikes=*evidence->spike_handle();
+        if(bright && (truth || point_rejection || bright->parent!=transients.get() ||
+                      bright->decisions.size()!=evidence->events().size()))
+            throw std::invalid_argument("POINT crossing plan differs from event treatment");
         if(truth && (truth->modified_parent.get()!=spikes.input_handle()->parent_handle().get() ||
             !truth->rows.present() || truth->reference_identity.empty() || truth->model_identity.empty() ||
             spikes.input_handle()->network(truth->network).mapping_authority().paired_xr_record_id.find("declared-contaminant:")==std::string::npos))
@@ -130,6 +136,11 @@ public:
             r.proposed_isolation_prerequisites=r.recovered && r.background_available && r.seeded_excursion && r.affected.present() &&
                 r.source_outside && !review.health_concern && r.cohort_coincident_events.empty();
             const auto &jump=out->transients_->jump_plan_handle()->admission_handle()->groups().at(i);
+            if(bright) {
+                if(e.network!=bright->network)throw std::invalid_argument("POINT crossing network differs");
+                r.bright_reason=point_bright::eligible(bright->decisions.at(i),jump.admitted(),
+                    r.recovered,r.background_available);
+            }
             if(jump.admitted()) {
                 r.disposition=RtcEventTreatmentClass::admitted_level_shift;r.affected={};
                 for(const auto &c:jump.coordinates)if(c.admitted())r.affected=hull(r.affected,c.affected);
@@ -166,6 +177,13 @@ public:
                     } else r.operation_unavailable=run;
                     boundaries[{e.network,e.detector}].push_back(r.operation_unavailable);
                 } else if(!r.seeded_excursion) r.disposition=RtcEventTreatmentClass::no_resolved_excursion;
+                // A retained crossing is still contaminated for donor selection.
+                // A neighboring veto, gap, transient or invalid input still wins.
+                if(bright && !r.reentry && point_bright::retain(bright->arm,r.bright_reason)) {
+                    r.disposition=RtcEventTreatmentClass::retained_point_crossing;
+                    r.operation_unavailable={};
+                    r.proposed_isolation_prerequisites=false;
+                }
                 if(truth && e.network==truth->network && e.detector==truth->detector &&
                     r.proposed_isolation_prerequisites && overlaps(r.affected,truth->rows) &&
                     r.affected.first<=truth->rows.first && r.affected.past_last>=truth->rows.past_last) {
