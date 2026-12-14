@@ -1,3 +1,18 @@
+## POINT development baseline selected — 2026-12-14
+
+Grant selected the [paired recovery and network-window recipe](../validation/point_baseline_2026-12-14/README.md)
+at `62f005b5b995e7bf4390717388704faff2118a65`. The recipe explicitly enables
+paired reentry. Grant's incremental Mac build passed 49 focused checks.
+151601 and control 151599 both reached M9 with eligible three-band tables.
+151599 retained its previous band results. The 151601 1.4 mm source aperture
+lost NW9 at M2 in one window. Track [NW9 convergence](RETAINED_DEBT.md#point-151601-nw9-convergence)
+and distinguish feedback and publication noise estimates in the survey.
+
+Across separate trials 69 of 72 have produced eligible tables. The combined
+planet treatment, March input handling, exact-revision review, broader gates,
+Unity qualification and fresh survey remain pending. This records a local
+development choice only. Grant owns execution and publication.
+
 ## POINT mixed support losses in a failed network window — 2026-12-14
 
 Grant requested this Tier 2 follow-up on the clean POINT module worktree
