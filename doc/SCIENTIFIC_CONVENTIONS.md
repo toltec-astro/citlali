@@ -51,6 +51,9 @@ a separate calibration decision.
 For nominal 122 Hz BEAM data, see the [provisional telescope lookup offset
 and paired on-sky cadence test](BEAM_TIMING_ON_SKY_2026-11-30.md).
 
+For the separate telescope timestamp discontinuities during GPS/NTP work,
+see [March 2025 telescope clock reversals](TELESCOPE_CLOCK_REVERSALS_2025-03.md).
+
 
 ## Canonical compact APT v2 governing rule
 
