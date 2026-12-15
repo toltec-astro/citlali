@@ -243,6 +243,56 @@ TEST(rtc_event_assessment, each_original_candidate_has_its_own_peer_context) {
     EXPECT_EQ(e->candidate_peer_context().size(),f.spikes->candidates().size());
     for(const auto &p:e->candidate_peer_context()) {EXPECT_EQ(p[0].eligible_peers,2U);EXPECT_GT(p[0].strongest_shared_samples,100U);}
 }
+TEST(rtc_event_assessment, omitted_correlations_keep_events_and_health) {
+    Input in;
+    in.spike(470,0); in.spike(520,1); in.step(780,2);
+    Fixture f(in);
+    const auto full = f.learn();
+    ASSERT_FALSE(full->events().empty());
+    ASSERT_TRUE(full->has_peer_context());
+    RtcWorkerTeam::run_networks(1, {3}, [&](std::size_t, RtcWorkerTeam &team) {
+        RtcPeerExecution exec{&team};
+        exec.collect_correlations = false;
+        const auto compact = learn_rtc_event_assessment(f.spikes,f.population,12,&exec);
+        EXPECT_FALSE(compact->has_peer_context());
+        EXPECT_THROW(compact->candidate_peer_context(),std::logic_error);
+        EXPECT_EQ(exec.detector_jobs,0U);
+        EXPECT_EQ(exec.peak_active_detectors,0U);
+        EXPECT_EQ(exec.correlation_seconds,0);
+        const auto a = RtcEventAssessmentDecision::consider(full,f.val,13);
+        const auto b = RtcEventAssessmentDecision::consider(compact,f.val,13);
+        ASSERT_EQ(full->events().size(),compact->events().size());
+        for(std::size_t i=0;i<full->events().size();++i) {
+            const auto &u=full->events()[i], &v=compact->events()[i];
+            EXPECT_EQ(u.detector,v.detector);
+            EXPECT_EQ(u.seed,v.seed);
+            EXPECT_EQ(u.candidates,v.candidates);
+            EXPECT_EQ(u.trial_exclusion,v.trial_exclusion);
+            EXPECT_EQ(u.neighbor_exclusions,v.neighbor_exclusions);
+            EXPECT_EQ(a->event_reviews()[i].disposition,b->event_reviews()[i].disposition);
+            EXPECT_EQ(a->event_reviews()[i].health_concern,b->event_reviews()[i].health_concern);
+            for(std::size_t c=0;c<2;++c) {
+                EXPECT_TRUE(u.peers[c].measured);
+                EXPECT_FALSE(v.peers[c].measured);
+                EXPECT_EQ(u.recovery[c].cause,v.recovery[c].cause);
+                EXPECT_EQ(u.recovery[c].affected,v.recovery[c].affected);
+                EXPECT_EQ(u.recovery[c].confirmation,v.recovery[c].confirmation);
+            }
+        }
+        ASSERT_EQ(full->health_blocks().size(),compact->health_blocks().size());
+        for(std::size_t i=0;i<full->health_blocks().size();++i) {
+            const auto &u=full->health_blocks()[i], &v=compact->health_blocks()[i];
+            EXPECT_EQ(u.peer_count,v.peer_count);
+            EXPECT_EQ(u.edges,v.edges);
+            for(std::size_t c=0;c<2;++c) {
+                EXPECT_EQ(std::bit_cast<std::uint64_t>(u.peer_median_scale[c]),
+                          std::bit_cast<std::uint64_t>(v.peer_median_scale[c]));
+                EXPECT_EQ(std::bit_cast<std::uint64_t>(u.scale_ratio[c]),
+                          std::bit_cast<std::uint64_t>(v.scale_ratio[c]));
+            }
+        }
+    });
+}
 TEST(rtc_event_assessment, shared_workers_preserve_candidate_slots_and_event_order) {
     Input in;
     for (std::size_t d = 0; d < 3; ++d) in.spike(470 + 40 * d, d);

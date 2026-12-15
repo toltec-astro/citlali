@@ -762,9 +762,24 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       peer_authority+=":window-support:"+citlali::utils::sha256(exclusions);
     }
     auto peer=RtcEventPeerPopulation::admit(spikes,peer_authority,std::move(peers));
+    // Opt-in benchmark only on the in-memory configured POINT CAL route.
+    // Standalone diagnostic publishers and SCIENCE always retain full evidence.
+    const char *transient_trial = point_cal && support_pass &&
+        citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan) ?
+        std::getenv("CITLALI_POINT_TRANSIENT_TRIAL") : nullptr;
+    const std::string_view treatment = transient_trial ? transient_trial : "full";
+    require(treatment=="full" || treatment=="no-yaml" || treatment=="compact",
+            "Unknown POINT transient trial");
+    const bool format_reports = treatment=="full";
     RtcPeerExecution peer_execution{worker_team};
+    peer_execution.collect_correlations = treatment!="compact";
     auto event_evidence=measure(learn_seconds,[&]{return learn_rtc_event_assessment(spikes,peer,2,&peer_execution);});
     performance.detector_peer_work(peer_execution.detector_jobs,peer_execution.peak_active_detectors);
+    if (transient_trial) {
+      performance.transient_work(treatment,spikes->candidates().size(),event_evidence->events().size(),
+                                 peer_execution.correlation_seconds,peer_execution.grouping_seconds);
+      performance.mark("POINT_event_assessment_complete");
+    }
     auto events=measure(consider_seconds,[&]{return RtcEventAssessmentDecision::consider(event_evidence,val,3);});
     auto amplitude=measure(consider_seconds,[&]{return RtcJumpAmplitudeDecision::consider(events,val,4);});
     auto short_evidence=measure(learn_seconds,[&]{return RtcJumpConsistencyEvidence::learn(amplitude,5);});
@@ -905,41 +920,45 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       entry["factor_unit"]="mJy/beam/xs";
       receipt["detectors"].push_back(entry);
     }
-    YAML::Node event_table(YAML::NodeType::Sequence);
-    for(std::size_t i=0;i<events->evidence_handle()->events().size();++i){
-      const auto &e=events->evidence_handle()->events()[i];const auto &review=events->event_reviews()[i];
-      const auto &seed=spikes->candidates()[e.seed];YAML::Node entry;
-      entry["event"]=i;entry["channel"]=channels[e.detector];entry["detector"]=e.detector;
-      entry["seed_earlier_row"]=seed.earlier_row;entry["trial_exclusion"]=range(e.trial_exclusion);
-      entry["origin_unix_seconds"]=e.origin;entry["time_scale_seconds"]=e.time_scale;
-      entry["review_disposition"]=static_cast<int>(review.disposition);
-      entry["health_concern"]=review.health_concern;entry["refinement_limited"]=e.refinement_limited;
-      entry["hard_spike_accepted"]=false;entry["jump_admitted"]=admitted->groups().at(i).admitted();
-      for(const auto &r:e.neighbor_exclusions)entry["neighbor_exclusions"].push_back(range(r));
-      for(std::size_t c=0;c<2;++c){
-        const auto &b=e.background[c];const auto &recovery=e.recovery[c];const auto &context=e.peers[c];
-        YAML::Node coordinate;coordinate["seeded"]=e.seeded[c];coordinate["background_available"]=b.available();
-        coordinate["background_cause"]=static_cast<int>(b.support_cause);
-        coordinate["recovery_cause"]=static_cast<int>(recovery.cause);
-        coordinate["affected"]=range(recovery.affected);coordinate["confirmation"]=range(recovery.confirmation);
-        coordinate["examined"]=range(recovery.examined);coordinate["scale"]=b.cubic.scale;
-        for(auto v:b.cubic.coefficients)coordinate["cubic"].push_back(v);
-        for(auto v:b.cubic_with_offset.coefficients)coordinate["cubic_with_offset"].push_back(v);
-        coordinate["offset"]=b.cubic_with_offset.offset;
-        for(const auto &side:b.support){YAML::Node s;s["usable"]=side.usable;
-          s["rows"]=range({side.first_used,side.last_used+1});coordinate["fit_support"].push_back(s);}
-        coordinate["usable_peers"]=context.usable_peers;
-        coordinate["strongest_peer_channel"]=channels.at(context.strongest_peer);
-        coordinate["strongest_level_correlation"]=context.strongest_level_correlation;
-        coordinate["strongest_difference_correlation"]=context.strongest_difference_correlation;
-        entry["coordinates"].push_back(coordinate);
+    if (transient_trial) performance.mark("POINT_event_report_start");
+    if (format_reports) {
+      YAML::Node event_table(YAML::NodeType::Sequence);
+      for(std::size_t i=0;i<events->evidence_handle()->events().size();++i){
+        const auto &e=events->evidence_handle()->events()[i];const auto &review=events->event_reviews()[i];
+        const auto &seed=spikes->candidates()[e.seed];YAML::Node entry;
+        entry["event"]=i;entry["channel"]=channels[e.detector];entry["detector"]=e.detector;
+        entry["seed_earlier_row"]=seed.earlier_row;entry["trial_exclusion"]=range(e.trial_exclusion);
+        entry["origin_unix_seconds"]=e.origin;entry["time_scale_seconds"]=e.time_scale;
+        entry["review_disposition"]=static_cast<int>(review.disposition);
+        entry["health_concern"]=review.health_concern;entry["refinement_limited"]=e.refinement_limited;
+        entry["hard_spike_accepted"]=false;entry["jump_admitted"]=admitted->groups().at(i).admitted();
+        for(const auto &r:e.neighbor_exclusions)entry["neighbor_exclusions"].push_back(range(r));
+        for(std::size_t c=0;c<2;++c){
+          const auto &b=e.background[c];const auto &recovery=e.recovery[c];const auto &context=e.peers[c];
+          YAML::Node coordinate;coordinate["seeded"]=e.seeded[c];coordinate["background_available"]=b.available();
+          coordinate["background_cause"]=static_cast<int>(b.support_cause);
+          coordinate["recovery_cause"]=static_cast<int>(recovery.cause);
+          coordinate["affected"]=range(recovery.affected);coordinate["confirmation"]=range(recovery.confirmation);
+          coordinate["examined"]=range(recovery.examined);coordinate["scale"]=b.cubic.scale;
+          for(auto v:b.cubic.coefficients)coordinate["cubic"].push_back(v);
+          for(auto v:b.cubic_with_offset.coefficients)coordinate["cubic_with_offset"].push_back(v);
+          coordinate["offset"]=b.cubic_with_offset.offset;
+          for(const auto &side:b.support){YAML::Node s;s["usable"]=side.usable;
+            s["rows"]=range({side.first_used,side.last_used+1});coordinate["fit_support"].push_back(s);}
+          coordinate["usable_peers"]=context.usable_peers;
+          coordinate["strongest_peer_channel"]=channels.at(context.strongest_peer);
+          coordinate["strongest_level_correlation"]=context.strongest_level_correlation;
+          coordinate["strongest_difference_correlation"]=context.strongest_difference_correlation;
+          entry["coordinates"].push_back(coordinate);
+        }
+        event_table.push_back(entry);
       }
-      event_table.push_back(entry);
+      if(!point_cal) {
+        write_yaml(output/"events.yaml",event_table);
+        receipt["events_sha256"]=citlali::utils::sha256_file(output/"events.yaml");
+      }
     }
-    if(!point_cal) {
-      write_yaml(output/"events.yaml",event_table);
-      receipt["events_sha256"]=citlali::utils::sha256_file(output/"events.yaml");
-    }
+    if (transient_trial) performance.mark("POINT_event_report_end");
     // Diagnostic-only publication of the immutable Learn/Consider chain.
     // Original and reassessed facts remain separate, with explicit causes.
     if(!point_cal) {
@@ -1113,42 +1132,51 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           "mJy/beam/xs",{{nw,recovered_scans->projection.native_outside_processing}},val,2000,declared_contaminant,point_rejection,
           reentry_interval,bright?&*bright:nullptr);
         selected.facts=decision->facts_handle();
-        YAML::Node decisions(YAML::NodeType::Sequence);
-        for(const auto &r:decision->records()){
-          if (support_pass && r.donor)
-            require(r.donor->cause()!=RtcDonorFillCause::arithmetic_nonfinite,
+        // Donor admission and integrity checks are required even without YAML.
+        for (const auto &r:decision->records()) {
+          if (!r.donor) continue;
+          const auto cause = r.donor->cause();
+          if (support_pass)
+            require(cause!=RtcDonorFillCause::arithmetic_nonfinite,
                     "RTC window support: nonfinite donor estimate");
-          YAML::Node n;n["event"]=r.event;n["channel"]=channels[r.detector];n["network"]=r.network;
-          n["seed_earlier_row"]=spikes->candidates()[events->evidence_handle()->events()[r.event].seed].earlier_row;
-          n["origin_unix_seconds"]=events->evidence_handle()->events()[r.event].origin;
-          constexpr std::array names{"isolated-admission-unavailable","admitted-level-shift",
-            "no-resolved-excursion","unresolved-extent","accepted-declared-contaminant","retained-point-crossing"};
-          n["class"]=names.at(static_cast<std::size_t>(r.disposition));
-          n["affected"]=range(r.affected);n["operation_unavailable"]=range(r.operation_unavailable);
-          n["seeded_excursion"]=r.seeded_excursion;n["recovered"]=r.recovered;n["background_available"]=r.background_available;
-          n["source_outside"]=r.source_outside;n["target_domain_available"]=r.target_domain_available;
-          n["cohort_coincident_events"]=r.cohort_coincident_events;
-          n["proposed_isolation_prerequisites"]=r.proposed_isolation_prerequisites;
-          n["donor_admission_available"]=bool(r.donor);
-          if(r.donor){n["donor_cause"]=static_cast<int>(r.donor->cause());
-            if(r.donor->cause()==RtcDonorFillCause::ready)donors[r.detector].push_back(r.donor);}
-          decisions.push_back(n);
+          if (cause==RtcDonorFillCause::ready) donors[r.detector].push_back(r.donor);
         }
-        if(!point_cal)write_yaml(output/"event-decisions.yaml",decisions);
-        YAML::Node domains;
-        for(const auto &f:selected.facts->detectors()){
-          YAML::Node d;d["channel"]=channels[f.detector];d["factor_identity"]=f.factor_identity;
-          for(auto r:f.stable_segments)d["stable_domains"].push_back(range(r));
-          for(auto r:f.contaminated)d["donor_contaminated"].push_back(range(r));
-          domains["detectors"].push_back(d);
+        if (transient_trial) performance.mark("POINT_decision_reports_start");
+        if (format_reports) {
+          YAML::Node decisions(YAML::NodeType::Sequence);
+          for(const auto &r:decision->records()){
+            YAML::Node n;n["event"]=r.event;n["channel"]=channels[r.detector];n["network"]=r.network;
+            n["seed_earlier_row"]=spikes->candidates()[events->evidence_handle()->events()[r.event].seed].earlier_row;
+            n["origin_unix_seconds"]=events->evidence_handle()->events()[r.event].origin;
+            constexpr std::array names{"isolated-admission-unavailable","admitted-level-shift",
+              "no-resolved-excursion","unresolved-extent","accepted-declared-contaminant","retained-point-crossing"};
+            n["class"]=names.at(static_cast<std::size_t>(r.disposition));
+            n["affected"]=range(r.affected);n["operation_unavailable"]=range(r.operation_unavailable);
+            n["seeded_excursion"]=r.seeded_excursion;n["recovered"]=r.recovered;n["background_available"]=r.background_available;
+            n["source_outside"]=r.source_outside;n["target_domain_available"]=r.target_domain_available;
+            n["cohort_coincident_events"]=r.cohort_coincident_events;
+            n["proposed_isolation_prerequisites"]=r.proposed_isolation_prerequisites;
+            n["donor_admission_available"]=bool(r.donor);
+            if(r.donor)n["donor_cause"]=static_cast<int>(r.donor->cause());
+            decisions.push_back(n);
+          }
+          if(!point_cal)write_yaml(output/"event-decisions.yaml",decisions);
+          YAML::Node domains;
+          for(const auto &f:selected.facts->detectors()){
+            YAML::Node d;d["channel"]=channels[f.detector];d["factor_identity"]=f.factor_identity;
+            for(auto r:f.stable_segments)d["stable_domains"].push_back(range(r));
+            for(auto r:f.contaminated)d["donor_contaminated"].push_back(range(r));
+            domains["detectors"].push_back(d);
+          }
+          domains["authority"]=selected.facts->segmentation_authority();
+          for(const auto &d:transient->detectors()){
+            YAML::Node n;n["channel"]=channels[d.detector];
+            for(auto r:d.rows)n["excluded"].push_back(range(r));
+            domains["transient_exclusions"].push_back(n);
+          }
+          if(!point_cal)write_yaml(output/"support-decisions.yaml",domains);
         }
-        domains["authority"]=selected.facts->segmentation_authority();
-        for(const auto &d:transient->detectors()){
-          YAML::Node n;n["channel"]=channels[d.detector];
-          for(auto r:d.rows)n["excluded"].push_back(range(r));
-          domains["transient_exclusions"].push_back(n);
-        }
-        if(!point_cal)write_yaml(output/"support-decisions.yaml",domains);
+        if (transient_trial) performance.mark("POINT_decision_reports_end");
       }
       receipt["event_selection_state"]=decision ? "runtime-all-event-dispositions;natural-isolated-policy-unavailable" : "explicit-reviewed-selection";
       receipt["stable_support_state"]=decision ? "runtime-original-evidence-boundary-and-support-resolution" : "explicit-reviewed-support";
@@ -1721,7 +1749,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     }
     performance.mark(point_cal?"point_handoff_sealed":"root_receipt_written");
     if(development)citlali::cli::log_native_run_summary(citlali::cli::native_result_summary(nw,receipt));
-    std::cout<<receipt["status"].as<std::string>()<<" detectors="<<channels.size()<<" events="<<event_table.size()<<" jumps="<<jump_count<<'\n';
+    std::cout<<receipt["status"].as<std::string>()<<" detectors="<<channels.size()<<" events="<<event_evidence->events().size()<<" jumps="<<jump_count<<'\n';
     if(development && endpoint!=DevelopmentTerminal::rtc_only && receipt["CAL"]["available"].as<std::size_t>()==0) {
       fs::path diagnostic=output/"donor-continuity/cal/receipt.yaml";
       if(point_cal) {
