@@ -111,7 +111,7 @@ static const std::string unix_to_utc(double &t) {
     time_t     now = t;
     struct tm  tstruct;
     char       buf[80];
-    tstruct = *localtime(&now);
+    tstruct = *gmtime(&now);
     strftime(buf, sizeof(buf), "%Y-%m-%d.%X", &tstruct);
 
     return buf;

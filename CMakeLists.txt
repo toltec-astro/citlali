@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     citlali
-    VERSION 4.2.1
+    VERSION 4.2.2
     DESCRIPTION "TolTEC data reduction pipeline engine"
     HOMEPAGE_URL "https://toltec-astro.github.io/citlali"
     LANGUAGES CXX
