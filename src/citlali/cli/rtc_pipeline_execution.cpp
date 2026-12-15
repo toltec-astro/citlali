@@ -165,7 +165,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     const std::string &expected_input_sha256={},const YAML::Node *setup_request=nullptr,
     citlali::cli::detail::PointCalNetwork *point_cal=nullptr,
     citlali::pipeline::RtcWorkerTeam *worker_team=nullptr,
-    citlali::cli::detail::RtcWindowSupportPass *support_pass=nullptr) {
+    citlali::cli::detail::RtcWindowSupportPass *support_pass=nullptr,
+    const citlali::cli::NativeRtcOutputLayout::NetworkPaths *stable_output=nullptr) {
   using citlali::cli::RtcInvocation;using citlali::cli::DevelopmentTerminal;
   const bool development = invocation == RtcInvocation::development_default;
   std::array<std::string,4> arguments{"citlali",input_path.string(),output_path.string(),
@@ -286,6 +287,10 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     require(cfg["network"].as<int>()==nw && cfg["observation"].as<int>()==obs,"requested raw scope mismatch");
     const bool reference=cfg["development_reference"] && cfg["development_reference"].as<std::string>()=="bright-point-base-v1";
     const bool configured=citlali::cli::detail::configured_map_scope(cfg,obs,sub,scan);
+    if(stable_output)
+      require(support_pass && point_cal && cfg["window_support"] &&
+              citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan),
+              "RTC support: continuation requires configured POINT");
     std::optional<double> reentry_interval;
     const char *trial=std::getenv("CITLALI_POINT_REENTRY");
     if(trial && citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan))
@@ -544,6 +549,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       }
       peer_good.push_back(field(*aptrow,"flag")==0 && field(*aptrow,"flag2")==0);
     }
+    std::vector<bool> entering_exclusions;
+    if(stable_output)
+      entering_exclusions=support_pass->frozen ? support_pass->excluded : std::vector<bool>(channels.size(),false);
     if(support_pass && support_pass->frozen) {
       const auto &roster=support_pass->receipt["roster"];
       require(channels.size()==roster.size() && channels.size()==support_pass->excluded.size() &&
@@ -746,9 +754,10 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       peers.push_back({nw,d,detectors[d].detector_occurrence_id,
                        peer_good[d] && tune.valid[channels[d]]});
     auto peer_authority="exact-projected-APT-population:flag=flag2=0:Tune-valid:"+apt_identity;
-    if(support_pass && support_pass->frozen) {
+    if(support_pass && (support_pass->frozen || stable_output)) {
       std::string exclusions;
-      for(std::size_t d=0;d<channels.size();++d)if(support_pass->excluded[d])
+      // A first-pass fixed point also needs the final, empty-mask identity.
+      for(std::size_t d=0;d<support_pass->excluded.size();++d)if(support_pass->excluded[d])
         exclusions+=detectors[d].detector_occurrence_id+"\n";
       peer_authority+=":window-support:"+citlali::utils::sha256(exclusions);
     }
@@ -1146,9 +1155,10 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       receipt["transient_excluded_pair_cells"]=transient->counts().union_pair_cells;
       receipt["Consider_connection_seconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-considered_at).count();
       performance.mark("transient_support_decisions_complete");
-      const auto &root_output=prepared_output->root;
+      const auto *destination=stable_output ? stable_output : prepared_output;
+      const auto &root_output=destination->root;
       for(bool continuity : (decision && !development ? std::vector<bool>{false,true} : std::vector<bool>{true})){
-      const auto &treatment_output=prepared_output->treatment(continuity);
+      const auto &treatment_output=destination->treatment(continuity);
       const auto &output=treatment_output.root;
       YAML::Node arm;
       const auto planning_at=std::chrono::steady_clock::now();
@@ -1209,43 +1219,46 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         const auto &grid=spectral->network(nw);
         auto &pass=*support_pass;
         auto &report=pass.receipt;
-        if(bright_schedule && (!pass.frozen || pass.final_run)) {
-          require(decision && bright_schedule->sky,"Missing native POINT trial track or decisions");
-          auto audit=report["bright_point_v1"][pass.final_run?"final":"initial"];
-          audit["arm"]=common->bright_arm;
-          audit["radius_arcsec"]=weighted_source_radii.at(health_array);
-          audit["fwhm_arcsec"]=weighted_beams.at(health_array);
-          audit["events"]=decision->records().size();
-          std::array<std::size_t,point_bright::reasons.size()> counts{};
-          std::size_t kept=0;
-          for(const auto &ev:decision->records()) {
-            ++counts.at(static_cast<std::size_t>(ev.bright_reason));
-            if(ev.disposition==RtcEventTreatmentClass::retained_point_crossing)++kept;
+        const auto audit_current_pass=[&](bool final) {
+          if(bright_schedule) {
+            require(decision && bright_schedule->sky,"Missing native POINT trial track or decisions");
+            auto audit=report["bright_point_v1"][final?"final":"initial"];
+            audit["arm"]=common->bright_arm;
+            audit["radius_arcsec"]=weighted_source_radii.at(health_array);
+            audit["fwhm_arcsec"]=weighted_beams.at(health_array);
+            audit["events"]=decision->records().size();
+            std::array<std::size_t,point_bright::reasons.size()> counts{};
+            std::size_t kept=0;
+            for(const auto &ev:decision->records()) {
+              ++counts.at(static_cast<std::size_t>(ev.bright_reason));
+              if(ev.disposition==RtcEventTreatmentClass::retained_point_crossing)++kept;
+            }
+            for(std::size_t j=0;j<counts.size();++j)audit[point_bright::reasons[j]]=counts[j];
+            audit["retained_events"]=kept;
           }
-          for(std::size_t j=0;j<counts.size();++j)audit[point_bright::reasons[j]]=counts[j];
-          audit["retained_events"]=kept;
-        }
-        if(reentry_interval && (!pass.frozen || pass.final_run)) {
-          require(bool(decision),"POINT reentry trial lacks event decisions");
-          auto audit=report["paired_reentry_v1"];
-          audit["interval_sec"]=*reentry_interval;
-          YAML::Node rows(YAML::NodeType::Sequence);
-          for(const auto &r:decision->records())if(r.reentry) {
-            const auto &z=*r.reentry;
-            const auto &filtered=*result->detector_results().at(r.detector);
-            for(auto i=z.mask.first;i<z.mask.past_last;++i)
-              for(auto c:{NativeReadoutCoordinate::x,NativeReadoutCoordinate::r})
-                require(!filtered.coordinate_stage_available(c,i,true),
-                        "POINT unresolved event contributed a filtered sample");
-            YAML::Node row;
-            row["channel"]=channels.at(r.detector);
-            row["seed"]=spikes->candidates()[events->evidence_handle()->events()[r.event].seed].earlier_row;
-            row["first"]=z.mask.first;row["past_last"]=z.mask.past_last;
-            row["left"]=z.left;row["right"]=z.right;row["incompatible"]=z.incompatible;
-            rows.push_back(row);
+          if(reentry_interval) {
+            require(bool(decision),"POINT reentry trial lacks event decisions");
+            auto audit=report["paired_reentry_v1"];
+            audit["interval_sec"]=*reentry_interval;
+            YAML::Node rows(YAML::NodeType::Sequence);
+            for(const auto &r:decision->records())if(r.reentry) {
+              const auto &z=*r.reentry;
+              const auto &filtered=*result->detector_results().at(r.detector);
+              for(auto i=z.mask.first;i<z.mask.past_last;++i)
+                for(auto c:{NativeReadoutCoordinate::x,NativeReadoutCoordinate::r})
+                  require(!filtered.coordinate_stage_available(c,i,true),
+                          "POINT unresolved event contributed a filtered sample");
+              YAML::Node row;
+              row["channel"]=channels.at(r.detector);
+              row["seed"]=spikes->candidates()[events->evidence_handle()->events()[r.event].seed].earlier_row;
+              row["first"]=z.mask.first;row["past_last"]=z.mask.past_last;
+              row["left"]=z.left;row["right"]=z.right;row["incompatible"]=z.incompatible;
+              rows.push_back(row);
+            }
+            audit[final?"final":"first_screen"]=rows;
           }
-          audit[pass.final_run?"final":"first_screen"]=rows;
-        }
+        };
+        if(!pass.frozen || pass.final_run) audit_current_pass(pass.final_run);
         if(!pass.frozen) {
           report["schema"]="point-science-window-support/v1";report["policy"]=rtc_window_support_policy;
           report["observation"]=obs;report["subobservation"]=sub;report["scan"]=scan;
@@ -1278,14 +1291,35 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         }
         if(!pass.final_run) {
           pass.finish_screen(added);
-          write_yaml(root_output/"screened-support.yaml",report);
-          return 0; // provisional arrays and donor/peer estimates end here
+          write_yaml(prepared_output->root/"screened-support.yaml",report);
+          if(!stable_output || !pass.continue_stable(nw,entering_exclusions))
+            return 0; // changed membership always requires fresh peers and donors
+          require(report["input_sha256"].as<std::string>()==checked_config_sha(),
+                  "RTC support: request changed before stable continuation");
+          audit_current_pass(true);
+          performance.mark("POINT_stable_screen_continued");
         }
         std::string support_sha;
         write_yaml(root_output/"window-support.yaml",support_pass->receipt,&support_sha);
         receipt["window_support_sha256"]=support_sha;
         if(point_cal)
           point_cal->learning["window_support_sha256"]=support_sha;
+        if(point_cal && citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan) &&
+           std::getenv("CITLALI_POINT_STABLE_SCREEN")) {
+          // The generation embeds the output directory via the effective
+          // configuration. Compare the actual assignments without changing
+          // either live parent or the publication receipts.
+          auto scans=YAML::Clone(point_cal->scans);
+          auto jumps_for_comparison=YAML::Clone(jump_record);
+          scans.remove("generation");
+          jumps_for_comparison.remove("processing_generation");
+          YAML::Node check;
+          check["continued"]=bool(stable_output);
+          check["scans"]=citlali::utils::sha256(yaml_bytes(scans));
+          check["jumps"]=citlali::utils::sha256(yaml_bytes(jumps_for_comparison));
+          check["x"]=original_x_digest;check["r"]=original_r_digest;
+          write_yaml(root_output/"screen-comparison.yaml",check);
+        }
       }
       if(cfg["disturbance_exclusion"]) {
         require(configured && development && decision && !cfg["point_transfer_runtime_profile"] &&
@@ -1691,7 +1725,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     if(development && endpoint!=DevelopmentTerminal::rtc_only && receipt["CAL"]["available"].as<std::size_t>()==0) {
       fs::path diagnostic=output/"donor-continuity/cal/receipt.yaml";
       if(point_cal) {
-        diagnostic=output/"cal-unavailable.yaml";
+        diagnostic=point_cal->root/"cal-unavailable.yaml";
         std::string sha;
         write_yaml(diagnostic,point_cal->unavailable_report(receipt["donor_continuity"]["terminal"]),&sha);
         point_cal->unavailable_receipt["path"]=diagnostic.string();
@@ -1724,6 +1758,10 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   const bool oof=citlali::cli::detail::oof_scope(request,request["observation"].as<int>(),request["subobservation"].as<int>(),request["scan"].as<int>());
   require(!citlali::cli::detail::oof_request(request) || oof,"OOF observation identity outside bounded scan-1 scope");
   const bool science=citlali::cli::detail::configured_science_request(request);
+  // Benchmark switch. No change to ordinary launches or SCIENCE.
+  const auto *benchmark=point_cal && configured && !science ? std::getenv("CITLALI_POINT_STABLE_SCREEN") : nullptr;
+  const bool reuse=benchmark && std::string_view(benchmark)=="continue-v1";
+  require(!benchmark || reuse || std::string_view(benchmark)=="repeat-v1","Unknown POINT stable screen trial");
   citlali::cli::detail::require_bracket_cal_route(request,terminal==citlali::cli::DevelopmentTerminal::cal);
   require(workers>=1 && workers<=(science?32u:12u),"successor.network_worker_budget_outside_profile");
   require(request["schema"].as<std::string>()=="citlali-observation-networks-v1" &&
@@ -1913,9 +1951,20 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
         const auto provisional=output_layout.network(i).root/name;
         citlali::cli::NativeRtcOutputLayout screening(provisional,{},true,false,terminal);
         citlali::cli::detail::PointCalNetwork scratch;
-        scratch.root=provisional;scratch.input_path=inputs[i];scratch.input_sha=input_digests[i];
+        const auto *target=reuse ? &output_layout.network(i) : nullptr;
+        scratch.root=target ? target->root : provisional;
+        scratch.input_path=inputs[i];scratch.input_sha=input_digests[i];
         codes[i]=execute_successor_network(inputs[i],provisional,citlali::cli::RtcInvocation::development_default,
-            {},terminal,ptc,&common,&screening.network(0),nullptr,input_digests[i],&configs[i],&scratch,team,&*support);
+            {},terminal,ptc,&common,&screening.network(0),nullptr,input_digests[i],&configs[i],&scratch,team,&*support,target);
+        if(target && support->final_run) {
+          // One physical execution, one trace. Keep unavailable CAL and
+          // failures terminal as well. Never retry a downstream failure.
+          fs::rename(provisional/"performance.jsonl",target->root/"performance.jsonl");
+          if(codes[i]==0 || codes[i]==2)
+            point_cal->producer_networks().at(ids[i])=std::move(scratch);
+          seconds[i]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+          return;
+        }
         if(codes[i]!=0 || !support->frozen) {
           codes[i]=1;seconds[i]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();return;
         }

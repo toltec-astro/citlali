@@ -3,6 +3,8 @@
 #include <citlali/core/pipeline/timestream_rtc_window_support.h>
 #include <yaml-cpp/yaml.h>
 #include <map>
+#include <stdexcept>
+#include <vector>
 
 namespace citlali::cli::detail {
 
@@ -35,6 +37,28 @@ struct RtcWindowSupportPass {
         receipt["screening_rounds"].push_back(wave);
         stable=new_channels.size()==0;frozen=true;
         if(stable) receipt["roster_state"]="stable";
+    }
+
+    // Only the result computed with exactly the surviving peer population
+    // can continue. Never publish a pass which has just lost a detector.
+    bool continue_stable(pipeline::TimestreamNetworkId network,
+                         const std::vector<bool> &entering) {
+        if(!frozen || final_run || entering.size()!=excluded.size())
+            throw std::logic_error("RTC support: invalid screen continuation");
+        if(!stable) return false;
+        const auto &roster=receipt["roster"];
+        if(entering!=excluded || roster.size()!=excluded.size() || roster.size()==0)
+            throw std::logic_error("RTC support: peer population changed on stable screen");
+        for(std::size_t d=0;d<excluded.size();++d) {
+            const auto state=roster[d]["state"].as<std::string>();
+            const auto proof=proofs.find({network,static_cast<std::uint32_t>(d)});
+            if((state!="retained" && state!="prior_ineligible" && state!="support_excluded") ||
+               excluded[d]!=(state=="support_excluded") || (proof!=proofs.end())!=(state!="retained") ||
+               (proof!=proofs.end() && proof->second.prior_ineligible()!=(state=="prior_ineligible")))
+                throw std::logic_error("RTC support: inconsistent stable exclusion proof");
+        }
+        final_run=true;
+        return true;
     }
 };
 

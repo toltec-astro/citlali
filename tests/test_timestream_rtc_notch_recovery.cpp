@@ -1540,6 +1540,9 @@ TEST(rtc_window_support, fragmented_coordinate_excludes_one_pair_and_keeps_its_n
   ASSERT_EQ(terminal.product->grid_handle()->detectors().size(),3u);
   for(auto c:{NativeReadoutCoordinate::x,NativeReadoutCoordinate::r})
     EXPECT_FALSE(final->detector_results()[0]->coordinate_stage_available(c,1000,true));
+  citlali::cli::detail::RtcWindowSupportPass pass;
+  pass.excluded.assign(3,false);
+  YAML::Node changes(YAML::NodeType::Sequence);
   for(std::uint32_t d=0;d<3;++d) {
     const auto &identity=trial.parent->network(0).detector(d).detector_occurrence_id;
     const auto row=citlali::cli::detail::rtc_window_support_row(*outcome,0,d,100+d,identity,d!=2,
@@ -1548,6 +1551,7 @@ TEST(rtc_window_support, fragmented_coordinate_excludes_one_pair_and_keeps_its_n
     EXPECT_EQ(row["detector_occurrence"].as<std::string>(),identity);
     constexpr std::array states{"support_excluded","retained","prior_ineligible"};
     EXPECT_EQ(row["state"].as<std::string>(),states[d]);
+    pass.record(d,row,changes);
     if(d==0) {
       EXPECT_EQ(row["support"]["r"]["original"]["longest_contiguous_samples"].as<int>(),399);
       EXPECT_EQ(row["support"]["r"]["original"]["eligible_samples"].as<int>(),2394);
@@ -1555,6 +1559,31 @@ TEST(rtc_window_support, fragmented_coordinate_excludes_one_pair_and_keeps_its_n
       EXPECT_FALSE(trial.parent->network(0).state(NativeReadoutCoordinate::r,499,d).valid());
     }
   }
+  pass.finish_screen(changes);
+  EXPECT_FALSE(pass.continue_stable(0,{false,false,false}));
+  EXPECT_FALSE(pass.final_run);
+  auto entering=pass.excluded;
+  YAML::Node stable(YAML::NodeType::Sequence);
+  for(std::uint32_t d=0;d<3;++d)
+    pass.record(d,pass.receipt["roster"][d],stable);
+  pass.finish_screen(stable);
+  EXPECT_THROW(pass.continue_stable(0,entering),std::logic_error);
+  pass.proofs=selection.support_exclusions;
+  EXPECT_THROW(pass.continue_stable(1,entering),std::logic_error);
+  EXPECT_THROW(pass.continue_stable(0,{false,false,false}),std::logic_error);
+  EXPECT_TRUE(pass.continue_stable(0,entering));
+  EXPECT_TRUE(pass.final_run);
+}
+TEST(rtc_window_support, point_continues_first_stable_screen_exactly_once) {
+  citlali::cli::detail::RtcWindowSupportPass pass;
+  pass.excluded={false};
+  YAML::Node added(YAML::NodeType::Sequence);
+  YAML::Node row;row["state"]="retained";row["channel"]=18;
+  pass.record(0,row,added);
+  EXPECT_THROW(pass.continue_stable(0,{false}),std::logic_error);
+  pass.finish_screen(added);
+  EXPECT_TRUE(pass.continue_stable(0,{false}));
+  EXPECT_THROW(pass.continue_stable(0,{false}),std::logic_error);
 }
 TEST(rtc_window_support, dependent_losses_keep_the_first_positive_proof_and_stop_when_stable) {
   citlali::cli::detail::RtcWindowSupportPass pass;

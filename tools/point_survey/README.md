@@ -31,3 +31,37 @@ Grant runs the Mac qualification. Call `check_recipe.check(packet, fresh_directo
 with the frozen survey packet for the input tests. These exercise source
 selection and four telescope copies without running the maps. Full end-to-end
 checks on the protected and shortened acquisitions remain separate.
+
+## POINT stable screening experiment
+
+This is a Tier 2 performance candidate against survey source
+`f97bb43bfa499e135d28b56577922219cfb6fcb9`. Grant executes the checks and
+reductions. Ordinary runs keep the original path. After calling
+`point_recipe.environment`, set `CITLALI_POINT_STABLE_SCREEN` to
+`repeat-v1` for the control or `continue-v1` to reuse the stable network
+pass. Use the same binary and launcher with three workers, separate fresh
+directories and the same M0 capture in both runs. Keep verbose and retained
+intermediates off. The Mac comparison covers 131228, 123426 and 128578.
+
+Only the configured POINT in-memory CAL path can continue. A changed roster
+retires the provisional data and forces another screen. The first exclusion
+evidence survives. The final stable pass retains the original x/r, network
+occurrences and native times through the existing CAL and horizontal pointing
+consumer. It still executes disturbance handling, terminal validation, band
+support, weighting and feedback. The network worker owns the scratch
+product until it finishes. A failure is terminal. A continued screen leaves
+its screening receipt in place and its single time trace at the network root.
+
+Run the native epoch, both-slew moving mask and gap, optical, recovery,
+band support, inverse-noise and `rtc_window_support.*` tests first. Then
+call `stable_screen.compare(pair, obs, revision, binary_sha256)` after
+the survey scorer has populated both review directories. Each arm also
+records launcher wall time in `elapsed.json`. Compare calibrated values,
+scheduled slots and cause bits by inventory digest. Compare native times,
+scan associations, jump decisions, detector support, all cleaning windows,
+M0 and published FITS planes, fit decisions and pointing rows. Preserve
+path-specific provenance separately. Any difference needs investigation.
+Report preparation, process CPU, peak memory and elapsed time separately.
+One pair per source is a first measurement. Reverse run order for repeat
+timings before adopting the change. Independent review and wider validation
+remain pending before integration.
