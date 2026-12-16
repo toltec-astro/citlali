@@ -3,8 +3,11 @@
 Grant selected [ADR 0024](adr/0024-native-reduction-boundary.md). Local
 [POINT comparisons](../tests/point_native/README.md) cover final measurements,
 three-band table publication and FRUIT source selection on fixed maps.
-This path has no control over subsequent maps. No production route, feedback
-policy, timing or cuts change here. Integration and broader validation remain pending.
+The [local closed-loop trial](../tests/point_native/CLOSED_LOOP.md) uses a
+C++ controller for M0 through M9 against the same live POINT child. The
+configured launcher and publisher still use Python. No production route,
+feedback policy, timing or cuts change here. Integration and broader
+validation remain pending.
 
 ## Incremental development builds — 2026-12-01
 

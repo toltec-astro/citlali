@@ -1,5 +1,8 @@
 # Native POINT saved-map comparisons
 
+The [closed-loop Mac trial](CLOSED_LOOP.md) follows these comparisons and
+actually sends each native selection into the next cleaning pass.
+
 ## Phase 2 • FRUIT source selection on fixed maps
 
 One C++ selector consumes consecutive total maps for a single observation,
@@ -37,10 +40,8 @@ comparisons and 11 controlled cases passed again with this build.
 * Selector SHA-256 `2ae560ea8c238514e859c4cce7ee8a9bdf373c20bf787edb9f56c63a7c88ae8b`
 * Comparison SHA-256 `3073b20eba6ea7466a81e4e847d3a97e7b8b582b776f3450027240b9d6f12ef4`
 
-Each next map was already fixed by the reference reduction. The next
-experiment must feed the native model into the next cleaning pass and
-compare the resulting maps, stopping cycle and table. This comparison
-cannot establish convergence or end-to-end performance.
+Each next map in Phase 2 was already fixed by the reference reduction.
+This comparison cannot establish convergence or end-to-end performance.
 
 ## Phase 1 • Native table publication
 

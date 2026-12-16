@@ -1,5 +1,6 @@
 #include "citlali/core/point/final_measurement.h"
 #include "citlali/core/point/feedback.h"
+#include "citlali/core/point/fruit_loop.h"
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -88,8 +89,65 @@ void feedback_controls() {
     ++next.cycle;
     check(refuses(next, m), "terminal feedback decision");
 }
+void loop_controls() {
+    auto maps = [](int cycle, const PointSources *before) {
+        check((cycle == 0) == (before == nullptr), "M0 must be unseeded");
+        PointMaps result;
+        for (int k = 0; k < 3; ++k) {
+            std::string band = std::array{"a1100", "a1400", "a2000"}[k];
+            if (before) {
+                auto &s = before->at(k);
+                check(s.ready() && s.parent.cycle == cycle - 1 && s.parent.band == band,
+                      "stale model or wrong band");
+            }
+            result[k] = {{"obs", band, "health", std::string(64, 'b'), cycle}, example()};
+        }
+        return result;
+    };
+    int seen = 0;
+    auto note = [&](int cycle, const PointSources &) { check(cycle == seen++, "bad cycle order"); };
+    auto zero = run_fruit("obs", "health", 0, maps, note);
+    check(zero.reason == "feedback_disabled" && !seen, "disabled must not select");
+    auto full = run_fruit("obs", "health", 3, maps, note);
+    check(full.reason == "fixed_budget_completed" && seen == 3 && full.last == 3, "wrong budget");
+    seen = 0;
+    auto stopped = run_fruit(
+        "obs", "health", 3,
+        [&](int cycle, const PointSources *before) {
+            check(cycle <= 1, "partial model set applied");
+            auto all = maps(cycle, before);
+            if (cycle) {
+                auto &m = all[1].image;
+                int i = 47 * m.cols + 51;
+                m.signal[i] = NAN;
+                m.support[i] = 0;
+            }
+            return all;
+        },
+        note);
+    check(stopped.reason == "source_feedback_unavailable" && seen == 2 && stopped.last == 1 &&
+              stopped.maps[2].id.cycle == 1,
+          "retain last three maps");
+    bool refused = false;
+    seen = 0;
+    try {
+        run_fruit(
+            "obs", "health", 1,
+            [&](int i, const PointSources *before) {
+                auto all = maps(i, before);
+                if (i)
+                    all[1].image.step_x = 2;
+                return all;
+            },
+            note);
+    } catch (const std::invalid_argument &) {
+        refused = true;
+    }
+    check(refused, "grid changed on the final pass");
+}
 } // namespace
 int main() {
+    loop_controls();
     feedback_controls();
     auto m = example();
     auto a = measure_final(m);
