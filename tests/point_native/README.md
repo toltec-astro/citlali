@@ -1,5 +1,8 @@
 # Native POINT saved-map comparisons
 
+For complete reductions from resolved inputs, see the
+[standalone six-worker Mac comparison](STANDALONE.md).
+
 The [closed-loop Mac trial](CLOSED_LOOP.md) follows these comparisons and
 actually sends each native selection into the next cleaning pass.
 

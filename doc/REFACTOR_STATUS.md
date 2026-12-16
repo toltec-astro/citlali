@@ -1,3 +1,14 @@
+## Standalone configured POINT — 2026-12-16
+
+The [six-worker Mac comparison](../tests/point_native/STANDALONE.md)
+exercised the opt-in `citlali --point CONFIG RTC_PROFILE_DIRECTORY` route
+on native code at `f3a6a4121`. One C++ process owned the configured weighted
+three-band reduction through the published pointing table. All three
+observations reached M9. Maps and table measurements agreed with both
+combined controls within the existing limits. Project launcher and reader
+checks remain open. This development result leaves the reference launcher,
+other modes and production routing in place.
+
 ## POINT development milestone — 2026-12-16
 
 The [combined Mac comparison](../tests/point_native/COMBINED.md) on

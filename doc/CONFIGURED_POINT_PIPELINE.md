@@ -1,5 +1,11 @@
 # Configurable POINT through the project interface
 
+For the three-band weighted v2 development recipe, see the
+[standalone C++ entry point](../tests/point_native/STANDALONE.md).
+It takes the resolved configuration and pinned RTC profile directory.
+The project launcher described below remains the comparison route pending
+the external launch and downstream reader checks in ADR 0024.
+
 The `citlali-point-v1` pilot connects TolTECA's prepared, merged YAML to the
 existing native RTC → CAL → PTC → MAP components. It processes one configured
 POINT observation on a1100, a1400 and a2000. The existing observation/APT and KMP

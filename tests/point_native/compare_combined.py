@@ -14,11 +14,18 @@ def upstream(directory, obs, arm, identity):
     products = reduction / ".point-work/upstream/products"
     receipt = load(products / "observation-receipt.yaml")
     optimized = arm != "old"
+    if arm == "standalone":
+        require(run["schema"] == "citlali-native-point-run-v1" and
+                run["source_revision"] == receipt["source_revision"] and
+                timing["controller"] == "standalone" and timing["children"] == [], arm)
+    else:
+        require(timing["binary"] == run["executable"]["sha256"]
+                and timing["controller"] == (identity["driver"] if arm == "native" else "reference"),
+                directory)
     require(timing["obs"] == obs and receipt["observation"] == int(obs), directory)
     require(timing["revision"] == identity["revision"]
             and receipt["source_revision"] == identity["revision"][:9]
-            and timing["binary"] == run["executable"]["sha256"] == identity["binary"]
-            and timing["controller"] == (identity["driver"] if arm == "native" else "reference")
+            and timing["binary"] == identity["binary"]
             and timing["rtc"] == ("defaults" if optimized else "repeat-full"), directory)
     stages = run["stages"]
     require(len(stages) == 12 and stages[0]["terminal"] == "cal"
@@ -73,7 +80,7 @@ def upstream(directory, obs, arm, identity):
                    passes=sum(s["seconds"] for s in stages[2:]), cpu=timing["cpu"],
                    peak_gib=timing["sampled_sum_rss"] / 2**30,
                    largest_gib=timing["sampled_largest_rss"] / 2**30)
-    print(obs, arm, {k:round(v, 3) for k,v in metrics.items()}, flush=True)
+    print(obs, arm, {k:round(v, 3) for k,v in metrics.items() if v is not None}, flush=True)
     return (bands, networks), metrics
 
 

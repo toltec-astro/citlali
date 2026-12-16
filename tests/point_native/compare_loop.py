@@ -42,7 +42,9 @@ def networks(work):
         cohort.append(
             (r["network"], r["channels"], r["native_time_sha256"], r["original_parent"], data)
         )
-    return cohort, effective, request, digest(inputs / "ast-source-binding.json")
+    # Each serialized binding is authenticated above. Different JSON writers
+    # may vary in whitespace and key order.
+    return cohort, effective, request, read(inputs / "ast-source-binding.json")
 
 
 def discrete(plan):
@@ -183,16 +185,25 @@ def independent_table(binary, out, live, raw, obs, reference):
     return dict(position_arcsec=distance, relative_amplitude=amplitude, binary=digest(binary))
 
 
-def main(left, right, out, table_binary):
+def main(left, right, out, table_binary, *, prior_driver=None):
     times = [read(r / "timing.json") for r in (left, right)]
     prep_only = (times[0].get("rtc") == "repeat-full" and times[1].get("rtc") == "defaults"
                  and times[1]["controller"] == "reference")
     require(
-        times[0]["controller"] == "reference" and (prep_only or times[1]["controller"] != "reference"),
+        times[0]["controller"] == (prior_driver or "reference")
+        and (prep_only or times[1]["controller"] != "reference"),
         "expected matched reference and native arms",
     )
-    for k in ("obs", "binary", "source", "config_sha", "launcher"):
-        require(times[0][k] == times[1][k], k)
+    if times[1]["controller"] == "standalone":
+        require(times[0]["obs"] == times[1]["obs"], "observation")
+        original = (left / "point.yaml").read_text()
+        require(original.count(str(left / "reduced")) == 1 and
+                original.replace(str(left / "reduced"), str(right / "reduced")) ==
+                (right / "point.yaml").read_text(), "requested configuration")
+        require(times[1]["config_sha"] == digest(right / "point.yaml"), right)
+    else:
+        for k in ("obs", "binary", "source", "config_sha", "launcher"):
+            require(times[0][k] == times[1][k], k)
     obs = times[0]["obs"]
     reduction = [p / "reduced/redu00" for p in (left, right)]
     work = [p / ".point-work" for p in reduction]
