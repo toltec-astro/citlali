@@ -185,8 +185,10 @@ def independent_table(binary, out, live, raw, obs, reference):
 
 def main(left, right, out, table_binary):
     times = [read(r / "timing.json") for r in (left, right)]
+    prep_only = (times[0].get("rtc") == "repeat-full" and times[1].get("rtc") == "defaults"
+                 and times[1]["controller"] == "reference")
     require(
-        times[0]["controller"] == "reference" and times[1]["controller"] != "reference",
+        times[0]["controller"] == "reference" and (prep_only or times[1]["controller"] != "reference"),
         "expected matched reference and native arms",
     )
     for k in ("obs", "binary", "source", "config_sha", "launcher"):
@@ -203,7 +205,8 @@ def main(left, right, out, table_binary):
 
     n, m = map(networks, work)
     match(
-        n == m and len(n[0]) == {"131228": 12, "143121": 11}[obs], "network inputs / native times"
+        n == m and len(n[0]) == {"131228": 12, "143121": 11, "123426": 12}[obs],
+        "network inputs / native times"
     )
     health = [read(p / "detector-health.json") for p in reduction]
     match(health[0] == health[1], "detector health")
@@ -260,10 +263,10 @@ def main(left, right, out, table_binary):
             plans = [load(d / "plan.yaml") for d in maps]
             match(discrete(plans[0]) == discrete(plans[1]), key + "/detectors or windows")
             row["maps"] = compare_image(*(d / "map.fits" for d in maps))
-            if not cycle:
+            if not cycle or prep_only:
                 match(
                     all(v["changed"] == 0 for v in row["maps"].values() if isinstance(v, dict)),
-                    key + "/different M0",
+                    key + "/different map",
                 )
             if cycle < 9:
                 dirs = [p / ("feedback-" + band) for p in paths]
@@ -283,6 +286,9 @@ def main(left, right, out, table_binary):
                         key,
                     )
                 row["model"] = compare_image(*(d / "candidate.fits" for d in dirs), model=True)
+                if prep_only:
+                    match(all(v["changed"] == 0 for v in row["model"].values()
+                              if isinstance(v, dict)), key + "/different feedback")
             for group in ("maps", "model"):
                 for k, x in row.get(group, {}).items():
                     match(x["fraction"] <= 1e-5 if isinstance(x, dict) else x == 0, key + "/" + k)
@@ -292,7 +298,7 @@ def main(left, right, out, table_binary):
     match(a.meta == b.meta and a.colnames == b.colnames, "table metadata")
     for k in a.colnames:
         match(a[k].unit == b[k].unit, k + " unit")
-        if k not in ("amp", "x_t", "y_t"):
+        if prep_only or k not in ("amp", "x_t", "y_t"):
             match(np.array_equal(a[k], b[k], equal_nan=True), k)
     fit = []
     for i, band in enumerate(BANDS):

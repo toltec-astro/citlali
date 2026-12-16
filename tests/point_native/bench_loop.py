@@ -40,19 +40,32 @@ def child(launcher, binary, driver):
     cli.execute(Path("point.yaml").absolute(), binary)
 
 
-def bench(source, binary, out, driver):
+def bench(source, binary, out, driver, qualification=None, repeat=False):
     # Confirm permission to enumerate children before starting the reduction.
     psutil.Process().children(recursive=True)
     if driver != "reference":
         driver = str(Path(driver).resolve(strict=True))
     config = yaml.safe_load((source / "point.yaml").read_text())
-    root = next(p for p in source.parents if (p / "combined-qualified.json").is_file())
+    if qualification:
+        identity = json.loads(qualification.read_text())
+        root = Path(identity["launcher_root"])
+        if (identity["revision"] != "fe3b36a40f2f09f5e102da6175cba327c555d354"
+                or identity["binary"] != digest(binary)
+                or identity["checks_total"] != 90
+                or (driver != "reference" and digest(Path(driver)) != identity["driver"])):
+            raise ValueError("combined POINT trial differs from qualified build")
+        if repeat and driver != "reference":
+            raise ValueError("repeat control requires reference controller")
+        config["runtime"]["n_threads"] = 6
+    else:
+        root = next(p for p in source.parents if (p / "combined-qualified.json").is_file())
+        identity = json.loads((root / "combined-qualified.json").read_text())
     launcher = root / "launcher/tools/timestream_successor"
-    identity = json.loads((root / "combined-qualified.json").read_text())
+    pilot = json.loads((root / "combined-qualified.json").read_text())
     if (
         digest(binary) != identity["binary"]
-        or identity["checks_total"] != 52
-        or identity["revision"] != "f97bb43bfa499e135d28b56577922219cfb6fcb9"
+        or pilot["checks_total"] != 52
+        or pilot["revision"] != "f97bb43bfa499e135d28b56577922219cfb6fcb9"
         or digest(launcher / "configured_point_weighted.py")
         != "9db2fa282fddc11924a100c2694705cb9e2dd7d8b74086dfe7b81ec47610d05d"
     ):
@@ -80,6 +93,13 @@ def bench(source, binary, out, driver):
         )
     }
     obs = source.name.split("-")[0]
+    if qualification:
+        obs = str(yaml.safe_load((source / "reduced/redu00/.point-work/upstream/products"
+                                 / "observation-receipt.yaml").read_bytes())["observation"])
+        if obs not in ("131228", "143121", "123426"):
+            raise ValueError(obs)
+        if repeat:
+            env.update(CITLALI_POINT_STABLE_SCREEN="repeat-v1", CITLALI_POINT_TRANSIENT_TRIAL="full")
     env.update(
         POINT_A2000_TRIAL="combined",
         POINT_CROSS_BAND_AUDIT="0",
@@ -90,7 +110,7 @@ def bench(source, binary, out, driver):
         MPLCONFIGDIR=str(out.parent / "mpl"),
         XDG_CACHE_HOME=str(out.parent / "cache"),
     )
-    if obs in ("143121", "143139", "143441", "143459"):
+    if obs in ("143121", "143139", "143441", "143459") or (qualification and obs == "123426"):
         env.update(CITLALI_POINT_BRIGHT_TRIAL="optical", CITLALI_POINT_BRIGHT_OBS=obs)
     elif obs != "131228":
         raise ValueError("outside local comparison cohort")
@@ -116,6 +136,8 @@ def bench(source, binary, out, driver):
         raise RuntimeError((out / "run.log").read_text()[-1800:])
     info = dict(
         obs=obs,
+        revision=identity["revision"],
+        rtc=("repeat-full" if repeat else "defaults") if qualification else "historical",
         binary=identity["binary"],
         source=str(source),
         launcher=digest(launcher / "configured_point_weighted.py"),
@@ -135,5 +157,10 @@ def bench(source, binary, out, driver):
 if __name__ == "__main__":
     if sys.argv[1] == "child":
         child(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+    elif len(sys.argv) == 7 and sys.argv[5] in ("--defaults", "--repeat-full"):
+        bench(*(Path(p).resolve() for p in sys.argv[1:4]), sys.argv[4],
+              Path(sys.argv[6]), sys.argv[5] == "--repeat-full")
+    elif len(sys.argv) != 5:
+        raise SystemExit("SOURCE CLI OUTPUT CONTROLLER [--defaults|--repeat-full QUALIFICATION]")
     else:
         bench(*(Path(p).resolve() for p in sys.argv[1:4]), sys.argv[4])

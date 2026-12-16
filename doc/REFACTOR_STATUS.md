@@ -1,3 +1,15 @@
+## POINT development milestone — 2026-12-16
+
+The [combined Mac comparison](../tests/point_native/COMBINED.md) on
+`fe3b36a40` retains the three existing RTC defaults from `be551b0cc` and
+exercises the native FRUIT controller from `a81f8fe31`. All nine local
+six-worker runs on 131228, 143121 and 123426 reached M9 and issued eligible
+tables. The mean wall time was 123.5 s with the earlier preparation policy,
+82.2 s with current defaults and 81.8 s with defaults plus C++ FRUIT.
+Treat the controller as a tested development path. Configured POINT still
+uses Python for normal operation. No canonical integration or production
+activation follows from this milestone.
+
 ## Native reduction boundary — 2026-12-16
 
 Grant selected [ADR 0024](adr/0024-native-reduction-boundary.md). Local
@@ -20,8 +32,10 @@ trial (`run-085d9c1d51496ad0`) uses a fresh build tree.
 
 Grant selected the combined RTC optimizations after the six paired comparisons
 on Unity matched. See [scope and evidence](../tools/point_survey/map_benchmark.md).
-Requalification of the new defaults and the separate opt-in map benchmark
-are pending owner execution. No change to integration or production status.
+Mac default qualification is recorded above. The separate Unity probe
+at `8cc303611` completed on 128578, 123426 and 131228 with exact results
+in the collected six-worker comparisons. Its optional scheduling and reader
+changes are outside the combined Mac milestone.
 
 ## Combined horizontal POINT candidate for 131228 — 2026-12-14
 
