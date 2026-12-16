@@ -1,5 +1,33 @@
 # Native POINT final measurement • Phase 1
 
+## Follow-up • Native table publication
+
+The original map-only comparison below remains available. The separate
+`point_saved_table` target uses yaml-cpp 0.8 to read the surveyed recipe,
+resolved telescope path and offsets, input summary and per-band product
+receipts. It verifies map hashes, remeasures the three images, then stages
+and publishes the table and decision together under a fresh output root.
+The native renderer uses the already-bound telescope identity, including
+derived clock-repair hashes. This saved-map test never reopens a telescope
+stream. Its output directory does not register a production table.
+
+Supply yaml-cpp through CMAKE_PREFIX_PATH or yaml-cpp_DIR. With the same
+survey directory used below, run
+
+```bash
+"$HOME/tolteca/bin/python" -B tests/point_native/compare_tables.py \
+  "$out/point_saved_table" "$survey" "$out/new-tables"
+```
+
+The independent Astropy readback matched all 66 survey tables, including
+metadata, units, array order, unavailable errors and all eligibility fields.
+Maximum centroid difference was 2.79e-7 arcsec and peak relative difference
+5.79e-8. Table bytes can differ. Each decision binds its actual output hash.
+Native controls cover withholding and hard integrity errors including a
+missing band, unavailable metadata, nonzero applied corrections, duplicate
+bands, inconsistent cycles and invalid accepted measurements. Application
+integration, TolTECA consumer testing and independent review remain pending.
+
 [ADR 0024](../../doc/adr/0024-native-reduction-boundary.md) • Local comparison, 16 December 2026
 
 ## Scope
