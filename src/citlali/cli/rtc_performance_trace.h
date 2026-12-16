@@ -31,6 +31,13 @@ public:
 #endif
         out_<<"}\n";out_.flush();require(bool(out_),"performance evidence output failed");
     }
+    void transient_work(std::string_view arm, std::size_t candidates, std::size_t events,
+                        double correlations, double grouping) {
+        out_ << "{\"point_transient_arm\":\"" << arm << "\",\"candidates\":" << candidates
+             << ",\"events\":" << events << ",\"correlations_s\":" << correlations
+             << ",\"grouping_background_s\":" << grouping << "}\n";
+        out_.flush();require(bool(out_),"RTC transient work evidence output failed");
+    }
     void detector_peer_work(std::size_t jobs,unsigned peak) {
         out_ << "{\"detector_peer_jobs\":" << jobs << ",\"peak_active_detectors\":" << peak << "}\n";
         out_.flush();require(bool(out_),"RTC detector worker evidence output failed");

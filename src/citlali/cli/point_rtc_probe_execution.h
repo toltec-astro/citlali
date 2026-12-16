@@ -29,8 +29,9 @@ PointRtcProbeExecution execute_point_rtc_probe(
   const auto first=network.occurrence_axis().first_native_row();
   Eigen::VectorXd times(rows);
   for(Eigen::Index t=0;t<rows;++t)times[t]=align->occurrence_assignment(nw,first+t).assigned_time_unix_sec;
+  const auto &center=observation.sky_center.value();
   auto schedule=evaluate_ast_rtc_schedule(*observation.trajectory,*observation.offsets,
-      observation.ra0,observation.dec0,times);
+      center.ra_rad,center.dec_rad,times);
   std::unique_ptr<FruitPointModel> model;std::string raster_sha;
   if(branch!="REF") {
     const auto path=checked_file(request["raster"]);raster_sha=request["raster"]["sha256"].as<std::string>();
@@ -43,8 +44,8 @@ PointRtcProbeExecution execute_point_rtc_probe(
     char frame[FLEN_VALUE],unit[FLEN_VALUE];fits_read_key(f,TSTRING,"RADESYS",frame,nullptr,&status);fits_read_key(f,TSTRING,"BUNIT",unit,nullptr,&status);
     require(!status && std::string(frame)=="FK5" && equinox==2000 && std::string(unit)=="mJy/nominal beam" &&
         std::abs(dx+2./3600)<1e-15 && std::abs(dy-2./3600)<1e-15 &&
-        std::abs(ra-observation.ra0*180/std::numbers::pi)<1e-10 &&
-        std::abs(dec-observation.dec0*180/std::numbers::pi)<1e-10,"RTC source frame/unit/center mismatch");
+        std::abs(ra-center.ra_rad*180/std::numbers::pi)<1e-10 &&
+        std::abs(dec-center.dec_rad*180/std::numbers::pi)<1e-10,"RTC source frame/unit/center mismatch");
     std::vector<double> brightness(1681);std::vector<std::uint8_t> valid(1681);
     fits_read_img(f,TDOUBLE,1,1681,nullptr,brightness.data(),&any,&status);
     fits_movnam_hdu(f,IMAGE_HDU,const_cast<char*>("VALID"),0,&status);fits_read_img(f,TBYTE,1,1681,nullptr,valid.data(),&any,&status);

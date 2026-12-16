@@ -3,6 +3,7 @@
 // Implementation detail included by todproc.h.
 
 #include <citlali/core/pipeline/timestream_alignment_helpers.h>
+#include <citlali/core/pipeline/timestream_clock_input.h>
 #include <citlali/core/pipeline/timestream_alignment_state.h>
 #include <citlali/core/pipeline/observation_setup_validation.h>
 
@@ -25,9 +26,7 @@ void TimeOrderedDataProc<EngineType>::align_timestreams(const RawObs &rawobs) {
     }
 
     // vector of network times
-    std::vector<Eigen::VectorXd> nw_ts;
-    std::vector<citlali::pipeline::NativeNetworkAlignment>
-        native_networks;
+    citlali::pipeline::NativeClockInputs clocks;
 
     // sample rate
     double fsmp = -1;
@@ -62,8 +61,6 @@ void TimeOrderedDataProc<EngineType>::align_timestreams(const RawObs &rawobs) {
 
             // find gaps
             int gaps = citlali::pipeline::count_packet_counter_gaps(ts);
-            auto packet_counters =
-                citlali::pipeline::packet_counters_from_timestream_matrix(ts);
 
             // add gaps to engine map
             if (gaps>0) {
@@ -74,17 +71,9 @@ void TimeOrderedDataProc<EngineType>::align_timestreams(const RawObs &rawobs) {
             double fpga_freq;
             fo.getVar("Header.Toltec.FpgaFreq").getVar(&fpga_freq);
 
-            auto reconstructed_native_time =
-                citlali::pipeline::network_time_from_timestream_matrix(
-                    ts.cast<double>(), fpga_freq,
-                    engine().interface_sync.offsets[
-                        "toltec"+std::to_string(roach_index)]);
-            nw_ts.push_back(reconstructed_native_time);
-            if (native_relation) {
-                native_networks.emplace_back(
-                    roach_index, 0, std::move(reconstructed_native_time),
-                    std::move(packet_counters));
-            }
+            clocks.add(fo, roach_index, ts, fpga_freq,
+                       engine().interface_sync.offsets[
+                           "toltec"+std::to_string(roach_index)]);
 
             fo.close();
 
@@ -95,6 +84,11 @@ void TimeOrderedDataProc<EngineType>::align_timestreams(const RawObs &rawobs) {
         }
     }
 
+    const auto native_networks = clocks.finish(static_cast<bool>(native_relation));
+    engine().alignment.clock_evidence = std::move(clocks.evidence);
+    for (const auto &e : engine().alignment.clock_evidence)
+        logger->info("observation={} {}", rawobs.name(), e.record());
+    const auto &nw_ts = clocks.axes;
     const auto network_overlap =
         citlali::pipeline::find_common_timestream_overlap(
             nw_ts, "align_timestreams");
@@ -230,11 +224,8 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
     }
 
     const auto kids_data = rawobs.kidsdata();
-    std::vector<Eigen::VectorXd> nw_times(kids_data.size());
+    citlali::pipeline::NativeClockInputs clocks;
     std::vector<Eigen::Index> nw_ids(kids_data.size(), -1);
-    std::vector<citlali::pipeline::NativeNetworkAlignment>
-        native_networks;
-    native_networks.reserve(kids_data.size());
 
     // loop through networks and build time vectors
     double f_smp_roach = -1.0;
@@ -268,30 +259,17 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
             double fpga_freq;
             fo.getVar("Header.Toltec.FpgaFreq").getVar(&fpga_freq);
 
-            // cast to double
-            Eigen::MatrixXd ts_double = ts.cast<double>();
-
             // find gaps
             int gaps = citlali::pipeline::count_packet_counter_gaps(ts);
-            auto packet_counters =
-                citlali::pipeline::packet_counters_from_timestream_matrix(ts);
 
             // add gaps to engine map
             if (gaps>0) {
                 engine().alignment.gaps["Toltec" + std::to_string(roach_index)] = gaps;
             }
 
-            // store all time vectors
-            nw_times[i] =
-                citlali::pipeline::network_time_from_timestream_matrix(
-                    ts_double, fpga_freq,
-                    engine().interface_sync.offsets[
-                        "toltec"+std::to_string(roach_index)]);
-            if (native_relation) {
-                native_networks.emplace_back(
-                    roach_index, 0, nw_times[i],
-                    std::move(packet_counters));
-            }
+            clocks.add(fo, roach_index, ts, fpga_freq,
+                       engine().interface_sync.offsets[
+                           "toltec"+std::to_string(roach_index)]);
 
             fo.close();
 
@@ -302,6 +280,11 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
         }
     }
 
+    const auto native_networks = clocks.finish(static_cast<bool>(native_relation));
+    engine().alignment.clock_evidence = std::move(clocks.evidence);
+    for (const auto &e : engine().alignment.clock_evidence)
+        logger->info("observation={} {}", rawobs.name(), e.record());
+    auto &nw_times = clocks.axes;
     // get hwpr times if not ignored
     if (engine().calib.run_hwpr) {
         citlali::pipeline::validate_hwpr_alignment_inputs(

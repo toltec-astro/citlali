@@ -144,16 +144,16 @@ SavedMapNetwork load_saved_map_network(const YAML::Node &request,MapFileLedger &
     ledger.bind(telescope);ledger.bind(effective);
     const auto aptsha=stage_apt ? expected_apt : ledger.bind(manifest,expected_apt);
     require(out.cal["AST_telescope"].as<std::string>()=="sha256:"+citlali::utils::sha256_file(telescope) &&
-        out.cal["selected_child_APT"].as<std::string>()=="sha256:"+aptsha &&
-        out.cal["AST_method"].as<std::string>()==std::string(AstRtcCoordinates::method),"MAP AST/calibration source differs");
+        out.cal["selected_child_APT"].as<std::string>()=="sha256:"+aptsha,"MAP AST/calibration source differs");
     const auto effective_cfg=YAML::LoadFile(effective.string());unsigned offset_count=0;
     for(const auto &entry:effective_cfg["interface_sync_offset"]){const auto offset=entry["toltec"+std::to_string(out.network)];
         if(offset){require(offset.as<double>()==0,"saved MAP adapter only supports verified zero interface offset");++offset_count;}}
     require(offset_count==1,"saved MAP interface offset absent or duplicated");
     out.observation=prepare_cal_observation(out.input,NativeObservationScope{out.obsnum,0,oof?1:2},
         source_offset_altaz,nullptr,&out.cal);
-    require(out.cal["AST_center_ra_rad"].as<double>()==out.observation.ra0 && out.cal["AST_center_dec_rad"].as<double>()==out.observation.dec0 &&
-        out.cal["AST_pointing_offset"].as<std::string>()==out.observation.offset_identity,"MAP AST center/offset generation differs");
+    citlali::cli::detail::require_cal_ast_frame(out.cal,out.observation.sky_center);
+    require(source_offset_altaz || out.observation.sky_center.has_value(),"celestial MAP requires a fixed source center");
+    require(out.cal["AST_pointing_offset"].as<std::string>()==out.observation.offset_identity,"MAP AST offset generation differs");
     std::optional<citlali::cli::detail::SavedMapApt> local_apt;
     const auto &selected=stage_apt ? stage_apt->select(manifest,aptsha) : local_apt.emplace(manifest);
     const auto &verified=selected.files.verified();
@@ -326,11 +326,12 @@ int execute_saved_map(const fs::path &input,const fs::path &output) {
             const auto array_started=std::chrono::steady_clock::now();
             const auto directory=staging/arrays[array];fs::create_directory(directory);fs::create_directory(directory/"handoff");
             std::vector<SavedSegmentPlan> plans;double extent_x=0,extent_y=0;std::size_t admitted=0,invalid_coordinate=0,retained=0;
-            double ra0=NAN,dec0=NAN;YAML::Node sources;
+            YAML::Node sources;
             for(std::size_t ni=0;ni<networks.size();++ni) {
                 const auto &n=networks[ni];if(n.array!=array)continue;
-                if(std::isfinite(ra0))require(ra0==n.observation.ra0 && dec0==n.observation.dec0,"MAP input center differs within observation");
-                else {ra0=n.observation.ra0;dec0=n.observation.dec0;}
+                require(n.observation.sky_center==networks.front().observation.sky_center &&
+                        n.cal["AST_telescope"].as<std::string>()==networks.front().cal["AST_telescope"].as<std::string>(),
+                        "MAP input telescope or center differs within observation");
                 YAML::Node source;source["network"]=n.network;source["root"]=n.root.string();source["PTC_receipt_sha256"]=n.ptc_sha;
                 source["upstream_build"]=n.ptc["build_identity"].as<std::string>();source["failed_fits"]=n.ptc["failed_fits"].as<std::size_t>();
                 source["detectors"]=n.detectors.size();sources.push_back(source);
@@ -391,7 +392,7 @@ int execute_saved_map(const fs::path &input,const fs::path &output) {
                     qc["lifecycle_evidence"]="new write-once q and g links; exact immutable input generation; source nonmutation checked before final product publication";
                     write_yaml(directory/"handoff"/(name+"-coefficient-qc.yaml"),qc);
                     Eigen::VectorXd times(q->identity().slots.size());for(Eigen::Index t=0;t<times.size();++t)times[t]=n.native_times[n.first+q->identity().slots[t]*n.factor];
-                    const auto schedule=evaluate_ast_rtc_schedule(*n.observation.trajectory,*n.observation.offsets,ra0,dec0,times,AstRtcMapFrame::delta_source_altaz);
+                    const auto schedule=evaluate_ast_source_offset_schedule(*n.observation.trajectory,*n.observation.offsets,times);
                     const auto cols=n.ptc["segments"][si]["output_detector_indices"].as<std::vector<std::size_t>>();
                     PtcMatrix coordinate(times.size(),2*cols.size());
                     for(std::size_t d=0;d<cols.size();++d) {

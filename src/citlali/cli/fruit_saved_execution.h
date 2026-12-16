@@ -228,8 +228,9 @@ int execute_saved_fruit(const fs::path &input,const fs::path &output,bool valida
         const auto cal=YAML::LoadFile((fs::path(nr["root"].as<std::string>())/"donor-continuity/cal/receipt.yaml").string());
         if(cal["detectors"][0]["array"].as<int>()!=int(ai))continue;
         auto n=load_saved_map_network(nr,ledger);require(n.obsnum==((reference || step_experiment || point_transfer)?owner["observation"].as<int>():independent?152430:152389) && seen.insert(n.network).second,"FRUIT network selection");
-        if(std::isfinite(ra0))require(ra0==n.observation.ra0 && dec0==n.observation.dec0,"FRUIT AST center changed");
-        else {ra0=n.observation.ra0;dec0=n.observation.dec0;}
+        const auto &center=n.observation.sky_center.value();
+        if(std::isfinite(ra0))require(ra0==center.ra_rad && dec0==center.dec_rad,"FRUIT AST center changed");
+        else {ra0=center.ra_rad;dec0=center.dec_rad;}
         bool bound=false;for(const auto &p:parent["sources"])if(p["network"].as<int>()==n.network && p["PTC_receipt_sha256"].as<std::string>()==n.ptc_sha)bound=true;
         require(bound,"FRUIT foreign network parent");
         const auto speed_config=speed_experiment?YAML::LoadFile(checked_file(owner["prospective"]).string()):YAML::Node();
@@ -259,7 +260,7 @@ int execute_saved_fruit(const fs::path &input,const fs::path &output,bool valida
             const auto projection_started=std::chrono::steady_clock::now();
             const double loading_seconds=elapsed(ts);
             Eigen::VectorXd times(nt);for(std::size_t t=0;t<nt;++t)times[t]=n.native_times[n.first+old->identity().slots[t]*n.factor];
-            const auto schedule=evaluate_ast_rtc_schedule(*n.observation.trajectory,*n.observation.offsets,n.observation.ra0,n.observation.dec0,times);
+            const auto schedule=evaluate_ast_rtc_schedule(*n.observation.trajectory,*n.observation.offsets,center.ra_rad,center.dec_rad,times);
             PtcMatrix xy(nt,2*no);for(std::size_t d=0;d<no;++d){const auto [x,z]=n.geometry[detectors[d]];const auto v=schedule.detector_tangent_deg(x,z);xy.col(2*d)=v.col(0);xy.col(2*d+1)=v.col(1);}
             PtcMatrix operand=PtcMatrix::Zero(nt,nd);PtcMask supported=PtcMask::Ones(nt,nd),classes=PtcMask::Zero(nt,nd);std::array<std::size_t,4> counts{};
             for(std::size_t t=0;t<nt;++t)for(std::size_t d=0;d<nd;++d)if(eligible(t,d)){

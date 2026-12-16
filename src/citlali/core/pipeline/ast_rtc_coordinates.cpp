@@ -1,5 +1,6 @@
 #include <citlali/core/pipeline/ast_rtc_coordinates.h>
 #include <citlali/core/utils/pointing.h>
+#include <array>
 #include <numbers>
 
 namespace citlali::pipeline {
@@ -8,12 +9,15 @@ template<class Map> struct ReadOnlyPointingSeries {
     const Map &source;
     const auto &operator[](const std::string &key) const { return source.at(key); }
 };
+bool valid_fk5_center(const AstRtcFk5Center &center) {
+    return std::isfinite(center.ra_rad) && std::isfinite(center.dec_rad) &&
+        std::abs(center.dec_rad)<=std::numbers::pi/2;
 }
 
-AstRtcScheduleEvaluation evaluate_ast_rtc_schedule(const RawTelescopeTrajectory &trajectory,
-    const NativePointingOffsetModel &offsets,double ra0,double dec0,const Eigen::VectorXd &times,AstRtcMapFrame frame) {
-    if(!std::isfinite(ra0) || !std::isfinite(dec0) || std::abs(dec0)>std::numbers::pi/2 ||
-       !times.size() || !times.array().isFinite().all())
+AstRtcScheduleEvaluation evaluate_schedule(const RawTelescopeTrajectory &trajectory,
+    const NativePointingOffsetModel &offsets,const std::optional<AstRtcFk5Center> &center,
+    const Eigen::VectorXd &times) {
+    if((center && !valid_fk5_center(*center)) || !times.size() || !times.array().isFinite().all())
         throw std::invalid_argument("AST RTC schedule or center invalid");
     const auto &support=offsets.support_times_unix_sec();
     for(Eigen::Index i=0;i<times.size();++i)
@@ -21,28 +25,45 @@ AstRtcScheduleEvaluation evaluate_ast_rtc_schedule(const RawTelescopeTrajectory 
            times[i]>trajectory.support_end_unix_sec() ||
            (offsets.source_value_count()==2 && (times[i]<support[0] || times[i]>support[1])))
             throw std::invalid_argument("AST RTC schedule outside exact telescope/offset support");
-    AstRtcScheduleEvaluation out;out.frame=frame;
+    AstRtcScheduleEvaluation out;
+    out.frame=center ? AstRtcMapFrame::fk5_tan : AstRtcMapFrame::delta_source_altaz;
     out.telescope=evaluate_raw_telescope_trajectory_at(trajectory,times);
     out.offsets=offsets.evaluate_at(times);
     auto &evaluated=out.telescope;
-    if(frame==AstRtcMapFrame::delta_source_altaz) {
+    if(!center) {
         for(const auto *key:{"SourceAz","SourceEl","TelAzCor","TelElCor"})
             if(!evaluated.contains(key))throw std::invalid_argument("AST source-offset AltAz missing "+std::string(key));
         engine_utils::calc_source_offset_altaz(evaluated);
     } else {
-    const auto &ra=evaluated.at("TelRa"),&dec=evaluated.at("TelDec");
-    for(Eigen::Index i=0;i<ra.size();++i) {
-        const double denominator=std::sin(dec0)*std::sin(dec[i])+std::cos(dec0)*std::cos(dec[i])*std::cos(ra[i]-ra0);
-        if(!(denominator>1e-12))throw std::invalid_argument("AST V2 tangent projection outside declared local domain");
-    }
-    Eigen::VectorXd lon(ra.size()),lat(ra.size());
-    engine_utils::gnomonic_projection(ra,dec,ra0,dec0,lon,lat);
-    evaluated["ra_phys"]=std::move(lon);evaluated["dec_phys"]=std::move(lat);
+        const auto [ra0,dec0]=*center;
+        const auto &ra=evaluated.at("TelRa"),&dec=evaluated.at("TelDec");
+        for(Eigen::Index i=0;i<ra.size();++i) {
+            const double denominator=std::sin(dec0)*std::sin(dec[i])+std::cos(dec0)*std::cos(dec[i])*std::cos(ra[i]-ra0);
+            if(!(denominator>1e-12))throw std::invalid_argument("AST V2 tangent projection outside declared local domain");
+        }
+        Eigen::VectorXd lon(ra.size()),lat(ra.size());
+        engine_utils::gnomonic_projection(ra,dec,ra0,dec0,lon,lat);
+        evaluated["ra_phys"]=std::move(lon);evaluated["dec_phys"]=std::move(lat);
     }
     evaluated["TelElAct"]-=evaluated.at("TelElCor");
     out.elevation_deg=evaluated.at("TelElAct")*180/std::numbers::pi;
     if(!out.elevation_deg.array().isFinite().all())throw std::invalid_argument("AST nonfinite scheduled elevation");
     return out;
+}
+} // namespace
+
+AstRtcScheduleEvaluation evaluate_ast_rtc_schedule(const RawTelescopeTrajectory &trajectory,
+    const NativePointingOffsetModel &offsets,double ra,double dec,const Eigen::VectorXd &times,AstRtcMapFrame frame) {
+    if(frame==AstRtcMapFrame::delta_source_altaz) {
+        if(!valid_fk5_center({ra,dec}))throw std::invalid_argument("AST RTC schedule or center invalid");
+        return evaluate_ast_source_offset_schedule(trajectory,offsets,times);
+    }
+    if(frame!=AstRtcMapFrame::fk5_tan)throw std::invalid_argument("AST RTC map frame invalid");
+    return evaluate_schedule(trajectory,offsets,AstRtcFk5Center{ra,dec},times);
+}
+AstRtcScheduleEvaluation evaluate_ast_source_offset_schedule(const RawTelescopeTrajectory &trajectory,
+    const NativePointingOffsetModel &offsets,const Eigen::VectorXd &times) {
+    return evaluate_schedule(trajectory,offsets,std::nullopt,times);
 }
 Eigen::Matrix<double,Eigen::Dynamic,2> AstRtcScheduleEvaluation::detector_tangent_deg(double x_t,double y_t) const {
     Eigen::Matrix<double,Eigen::Dynamic,2> out(elevation_deg.size(),2);
@@ -92,17 +113,36 @@ std::shared_ptr<const AstRtcCoordinates> AstRtcCoordinates::realize_v2(
     double ra0,double dec0,std::string offset_identity,
     std::shared_ptr<const NativePointingOffsetModel> offsets,
     std::vector<AstRtcDetectorGeometry> geometry) {
+    return realize(std::move(grid),scope,std::move(telescope),std::move(trajectory),AstRtcFk5Center{ra0,dec0},
+                   std::move(offset_identity),std::move(offsets),std::move(geometry));
+}
+std::shared_ptr<const AstRtcCoordinates> AstRtcCoordinates::realize_source_offset_altaz(
+    std::shared_ptr<const RtcOutputGrid> grid,NativeObservationScope scope,
+    std::string telescope,std::shared_ptr<const RawTelescopeTrajectory> trajectory,
+    std::string offset_identity,std::shared_ptr<const NativePointingOffsetModel> offsets,
+    std::vector<AstRtcDetectorGeometry> geometry) {
+    return realize(std::move(grid),scope,std::move(telescope),std::move(trajectory),std::nullopt,
+                   std::move(offset_identity),std::move(offsets),std::move(geometry));
+}
+std::shared_ptr<const AstRtcCoordinates> AstRtcCoordinates::realize(
+    std::shared_ptr<const RtcOutputGrid> grid,NativeObservationScope scope,
+    std::string telescope,std::shared_ptr<const RawTelescopeTrajectory> trajectory,
+    std::optional<AstRtcFk5Center> center,std::string offset_identity,
+    std::shared_ptr<const NativePointingOffsetModel> offsets,std::vector<AstRtcDetectorGeometry> geometry) {
     if(!grid || !trajectory || !offsets || offset_identity.empty() ||
         grid->align_handle()->scope()!=scope || geometry.size()!=grid->detectors().size() ||
         telescope!=grid->align_handle()->ast_views_handle()->raw_product_handle()->source_handle()->metadata().source_artifact_identity ||
-        !std::isfinite(ra0) || !std::isfinite(dec0) || std::abs(dec0)>std::numbers::pi/2)
-        throw std::invalid_argument("AST RTC coordinates require exact grid, telescope, scope, geometry and center");
+        (center && !valid_fk5_center(*center)))
+        throw std::invalid_argument("AST RTC coordinates require exact grid, telescope, scope, geometry and frame inputs");
     auto out=std::shared_ptr<AstRtcCoordinates>(new AstRtcCoordinates);
     out->grid_=std::move(grid);out->trajectory_=std::move(trajectory);out->offsets_=std::move(offsets);
     out->telescope_identity_=std::move(telescope);out->offset_identity_=std::move(offset_identity);
-    out->center_ra_=ra0;out->center_dec_=dec0;out->geometry_=std::move(geometry);
+    out->fk5_center_=center;
+    out->geometry_=std::move(geometry);
     const auto &raw=out->trajectory_->telescope_data();
-    for(const auto *name:{"TelRa","TelDec","TelElCor","ActParAng"})
+    const std::array<const char *,4> required=center ?
+        std::array{"TelRa","TelDec","TelElCor","ActParAng"} : std::array{"SourceAz","SourceEl","TelAzCor","TelElCor"};
+    for(const auto *name:required)
         if(!raw.contains(name))throw std::invalid_argument(std::string("AST required pointing field absent: ")+name);
     // Interpolate/project each exact network schedule once. Detector geometry
     // remains detector-local; time/elevation and telescope motion stay shared.
@@ -123,7 +163,7 @@ std::shared_ptr<const AstRtcCoordinates> AstRtcCoordinates::realize_v2(
         }
         if(times.empty())continue;
         Eigen::VectorXd target=Eigen::Map<const Eigen::VectorXd>(times.data(),times.size());
-        shared.evaluated=evaluate_ast_rtc_schedule(*out->trajectory_,*out->offsets_,ra0,dec0,target);
+        shared.evaluated=evaluate_schedule(*out->trajectory_,*out->offsets_,center,target);
         for(std::size_t i=0;i<shared.slots.size();++i)
             out->elevations_[index][shared.slots[i]]=shared.evaluated.elevation_deg[i];
     }

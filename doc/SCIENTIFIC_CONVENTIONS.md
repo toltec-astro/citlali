@@ -21,6 +21,14 @@ telescope pointing at that time. Whenever sampling changes,
 carry the defined per-network output time and the contributing native support.
 Mark missing or ambiguous associations unavailable. [ADR 0018](adr/0018-network-specific-timing-and-common-analysis-grid.md)
 
+**Whole-second ambiguity.** Apply the [global reconciliation policy](GLOBAL_CLOCK_RECONCILIATION_2026-12-12.md)
+at fresh observation ingestion. Resolve a network's UTC second before
+constructing any overlap or projecting telescope coordinates. Keep the
+decision, shift sign and supporting evidence with the observation. Preserve
+native row identity, timing phase, counter gaps and validity. A later
+pointing delay has its own sign and evidence. Saved times already contain
+any applied UTC correction.
+
 Only an operation whose estimate requires simultaneous measurements from
 multiple networks may request a common analysis grid. Name that operation
 (for example, array-wide PCA) and retain the source network, occurrence,

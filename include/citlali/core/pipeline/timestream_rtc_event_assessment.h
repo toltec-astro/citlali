@@ -2,7 +2,9 @@
 
 #include <citlali/core/pipeline/timestream_rtc_event_background.h>
 #include <citlali/core/pipeline/rtc_worker_team.h>
+#include <chrono>
 #include <map>
+#include <stdexcept>
 #include <tuple>
 
 namespace citlali::pipeline {
@@ -96,6 +98,7 @@ struct RtcEventPeerContext {
     double strongest_level_correlation = std::numeric_limits<double>::quiet_NaN();
     double strongest_difference_correlation = std::numeric_limits<double>::quiet_NaN();
     double strongest_edge_delay_seconds = std::numeric_limits<double>::quiet_NaN();
+    bool measured = false; // distinguish omitted diagnostics from zero usable peers
     // No hard coherence threshold or causal/atmospheric diagnosis.
 };
 
@@ -307,6 +310,7 @@ inline void peers(const RtcSpikeEvidence &spikes, const RtcEventPeerPopulation &
     for (std::size_t c = 0; c < event.peers.size(); ++c) {
         const auto coordinate = coord(c);
         auto &out = event.peers[c];
+        out.measured = true;
         target.clear();
         target.reserve(static_cast<std::size_t>(last - first));
         for (auto row = first; row < last; ++row) {
@@ -373,6 +377,9 @@ struct RtcPeerExecution {
     RtcWorkerTeam *team = nullptr;
     std::size_t detector_jobs = 0;
     unsigned peak_active_detectors = 0;
+    bool collect_correlations = true;
+    double correlation_seconds = 0;
+    double grouping_seconds = 0;
 };
 std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessment(
     std::shared_ptr<const RtcSpikeEvidence>,std::shared_ptr<const RtcEventPeerPopulation>,std::uint64_t,
@@ -384,7 +391,11 @@ public:
     const auto &population_handle() const noexcept {return population_;}
     const auto &events() const noexcept {return events_;}
     const auto &health_blocks() const noexcept {return health_;}
-    const auto &candidate_peer_context() const noexcept {return candidate_peers_;}
+    bool has_peer_context() const noexcept { return measured_peers_; }
+    const auto &candidate_peer_context() const {
+        if (!measured_peers_) throw std::logic_error("RTC peer correlations were not requested");
+        return candidate_peers_;
+    }
     std::uint64_t attempt() const noexcept {return attempt_;}
 private:
     RtcEventAssessmentEvidence() = default;
@@ -395,6 +406,7 @@ private:
     std::shared_ptr<const RtcEventPeerPopulation> population_;
     std::vector<RtcAssessedEvent> events_;
     std::vector<RtcEventHealthBlock> health_;
+    bool measured_peers_ = false;
     std::vector<std::array<RtcEventPeerContext,2>> candidate_peers_;
     std::uint64_t attempt_=0;
 };
@@ -416,7 +428,8 @@ inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessm
         throw std::invalid_argument("RTC assessment run not found");
     };
     e->health_.resize(spikes->blocks().size());
-    e->candidate_peers_.resize(spikes->candidates().size());
+    e->measured_peers_ = !execution || execution->collect_correlations;
+    if (e->measured_peers_) e->candidate_peers_.resize(spikes->candidates().size());
     for(std::size_t i=0;i<spikes->blocks().size();++i) {
         const auto &b=spikes->blocks()[i];auto &h=e->health_[i];h.noise_block_index=i;
         const auto &axis=spikes->input_handle()->network(b.network_id).occurrence_axis();const auto run=find_run(b.network_id,b.first);
@@ -439,43 +452,63 @@ inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessm
             if(b.coordinates[c].available() && b.coordinates[c].admitted_differences>0) h.edge_fraction[c]=static_cast<double>(h.edges[c])/b.coordinates[c].admitted_differences;
         }
     }
-    // Start the longest candidate lists first. Each job owns one detector's
-    // scratch and its original candidate slots in the pre-sized output.
-    std::vector<decltype(indices)::value_type *> detectors;
-    for (auto &entry : indices) detectors.push_back(&entry);
-    std::stable_sort(detectors.begin(), detectors.end(), [](const auto *a, const auto *b) {
-        return a->second.size() > b->second.size();
-    });
-    auto assess_peers = [&](std::size_t i) {
-        auto &[key, list] = *detectors[i];
-        std::vector<PeerTargetSample> target_window;
-        std::sort(list.begin(),list.end(),[&](auto a,auto b){const auto &x=spikes->candidates()[a],&y=spikes->candidates()[b];return std::tie(x.earlier_row,x.later_row,x.coordinate,a)<std::tie(y.earlier_row,y.later_row,y.coordinate,b);});
-        // Every original candidate gets context centered on its own edge.
-        // x/r candidates at the identical edge share the same calculation.
-        TimestreamNativeRow previous_row=-1;
-        std::array<RtcEventPeerContext,2> previous_context;
-        for(auto candidate:list) {
-            const auto &s=spikes->candidates()[candidate];
-            if(s.earlier_row!=previous_row) {
-                RtcAssessedEvent item;item.network=key.first;item.detector=key.second;item.seed=candidate;
-                peers(*spikes,*population,item,find_run(key.first,s.earlier_row),target_window);
-                previous_context=item.peers;previous_row=s.earlier_row;
-            }
-            e->candidate_peers_[candidate]=previous_context;
-        }
+    // Both paths require identical ordering for membership and refinement.
+    const auto order_candidates = [&](auto &list) {
+        std::sort(list.begin(),list.end(),[&](auto a,auto b) {
+            const auto &x=spikes->candidates()[a], &y=spikes->candidates()[b];
+            return std::tie(x.earlier_row,x.later_row,x.coordinate,a) <
+                   std::tie(y.earlier_row,y.later_row,y.coordinate,b);
+        });
     };
-    unsigned peak = 0;
-    if (execution && execution->team) {
-        peak = execution->team->run_detectors(detectors.size(), assess_peers);
-    } else {
-        for (std::size_t i = 0; i < detectors.size(); ++i) assess_peers(i);
-        peak = detectors.empty() ? 0 : 1;
-    }
+    using Clock = std::chrono::steady_clock;
     if (execution) {
-        execution->detector_jobs = detectors.size();
-        execution->peak_active_detectors = peak;
+        execution->detector_jobs = 0;
+        execution->peak_active_detectors = 0;
+        execution->correlation_seconds = 0;
     }
-
+    if (e->measured_peers_) {
+        const auto begin = Clock::now();
+        // Start the longest candidate lists first. Each job owns one detector's
+        // scratch and its original candidate slots in the pre-sized output.
+        std::vector<decltype(indices)::value_type *> detectors;
+        for (auto &entry : indices) detectors.push_back(&entry);
+        std::stable_sort(detectors.begin(), detectors.end(), [](const auto *a, const auto *b) {
+            return a->second.size() > b->second.size();
+        });
+        auto assess_peers = [&](std::size_t i) {
+            auto &[key, list] = *detectors[i];
+            std::vector<PeerTargetSample> target_window;
+            order_candidates(list);
+            // Every original candidate gets context centered on its own edge.
+            // x/r candidates at the identical edge share the same calculation.
+            TimestreamNativeRow previous_row=-1;
+            std::array<RtcEventPeerContext,2> previous_context;
+            for(auto candidate:list) {
+                const auto &s=spikes->candidates()[candidate];
+                if(s.earlier_row!=previous_row) {
+                    RtcAssessedEvent item;item.network=key.first;item.detector=key.second;item.seed=candidate;
+                    peers(*spikes,*population,item,find_run(key.first,s.earlier_row),target_window);
+                    previous_context=item.peers;previous_row=s.earlier_row;
+                }
+                e->candidate_peers_[candidate]=previous_context;
+            }
+        };
+        unsigned peak = 0;
+        if (execution && execution->team) {
+            peak = execution->team->run_detectors(detectors.size(), assess_peers);
+        } else {
+            for (std::size_t i = 0; i < detectors.size(); ++i) assess_peers(i);
+            peak = detectors.empty() ? 0 : 1;
+        }
+        if (execution) {
+            execution->detector_jobs = detectors.size();
+            execution->peak_active_detectors = peak;
+        }
+        if (execution) execution->correlation_seconds = std::chrono::duration<double>(Clock::now()-begin).count();
+    } else {
+        for (auto &entry : indices) order_candidates(entry.second);
+    }
+    const auto grouping_start = Clock::now();
     // Event membership and downstream group IDs follow native detector order.
     for (const auto &[key, list] : indices) {
         const auto &axis=spikes->input_handle()->network(key.first).occurrence_axis();
@@ -515,10 +548,11 @@ inline std::shared_ptr<const RtcEventAssessmentEvidence> learn_rtc_event_assessm
                 if(refinement+1==RtcEventAssessmentPolicy::maximum_support_refinements) {out.refinement_limited=true;break;}
                 out.trial_exclusion=expanded;
             }
-            out.peers=e->candidate_peers_[out.seed];
+            if (e->measured_peers_) out.peers=e->candidate_peers_[out.seed];
             e->events_.push_back(std::move(out));cursor=next;
         }
     }
+    if (execution) execution->grouping_seconds = std::chrono::duration<double>(Clock::now()-grouping_start).count();
     return e;
 }
 

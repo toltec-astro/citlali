@@ -90,7 +90,7 @@ def test_budget_rejection_nonfinite_error_and_input_unavailability(monkeypatch):
     monkeypatch.setattr(expected,'solve_gaussian',solve)
     failed=expected.measure_expected(data,support,f,n.scale,psd)
     assert failed['complete'] and not failed['accepted'] and failed['diagnostic']['nfev']==3000
-    assert calls==[dict(sigma_floor=1.5)]
+    assert calls==[dict(sigma_floor=1.5,centroid_bound=20.)]
     raw.fun[0]=np.nan
     assert not expected.measure_expected(data,support,f,n.scale,psd)['complete']
     raw.fun[0]=0;raw.success=True

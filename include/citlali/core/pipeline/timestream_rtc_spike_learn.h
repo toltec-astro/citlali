@@ -175,6 +175,21 @@ public:
                candidates_.size() * sizeof(RtcSpikeCandidate);
     }
     std::size_t peak_scratch_differences() const noexcept { return peak_scratch_; }
+
+    // A frozen scientific-use decision restricts event seeds. Original noise
+    // blocks, producer flags, row/time identities and x/r measurements persist.
+    // Peer and donor eligibility are bound separately by RtcEventPeerPopulation.
+    std::shared_ptr<const RtcSpikeEvidence> without_event_seeds(
+            TimestreamNetworkId network, const std::vector<bool> &excluded) const {
+        if (excluded.size()!=input_->network(network).detectors().size())
+            throw std::invalid_argument("RTC event exclusion detector axis differs");
+        auto out=std::shared_ptr<RtcSpikeEvidence>(new RtcSpikeEvidence(*this));
+        std::erase_if(out->candidates_,[&](const auto &candidate){
+            const auto &block=blocks_.at(candidate.noise_block_index);
+            return block.network_id==network && excluded.at(block.detector_index);
+        });
+        return out;
+    }
     ValAddress endpoint_address(std::size_t candidate_index, bool later) const {
         const auto &candidate = candidates_.at(candidate_index);
         const auto &block = blocks_.at(candidate.noise_block_index);

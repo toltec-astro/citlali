@@ -32,6 +32,7 @@ struct PointOpticalRequest {
     double bin_seconds = 0.5;
     double confidence_level = 0.99;
     std::size_t bootstrap_samples = 2000;
+    bool a2000_cross_band_advisory = false;
 };
 
 struct PointOpticalInterval {

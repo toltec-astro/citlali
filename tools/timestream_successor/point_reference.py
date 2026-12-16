@@ -16,8 +16,8 @@ from inspect_forward_map import require
 from point_timing import timed
 
 
-def measure_forward(path, *, details=None):
-    """Qualified POINT-EXPECTED measurement of a native source-offset map.
+def measure_forward(path, *, details=None, masked_support=True):
+    """Expected-source POINT measurement of a native source-offset map.
 
     This is the initial guard only: no BASE admission, feedback candidate,
     Neighborhood, endpoint uncertainty or pointing correction is produced.
@@ -26,7 +26,7 @@ def measure_forward(path, *, details=None):
     fit domain determines both the covariance crop and computational padding;
     49 preserves the existing padding at the historical two-arcsecond grid.
     """
-    from point_expected import METHOD
+    from point_expected import MASKED_METHOD, METHOD, POINT_SEARCH_RADIUS_ARCSEC
     full, native_header = load(path)
     require(native_header['ASTFRAME'] == 'delta-source-AltAz' and
             (native_header['CTYPE1'], native_header['CTYPE2']) ==
@@ -46,7 +46,7 @@ def measure_forward(path, *, details=None):
             signal, support, coverage, header)
     except ValueError as exc:
         # A map can be valid while its finite extent cannot support this fit.
-        return dict(method=METHOD, status='unavailable', accepted=False,
+        return dict(method=MASKED_METHOD if masked_support else METHOD, status='unavailable', accepted=False,
                     complete=False, cause=str(exc), message=str(exc),
                     accepted_parameters=None, pointing_correction=None,
                     accepted_centroid_tangent_arcsec=None,
@@ -67,7 +67,8 @@ def measure_forward(path, *, details=None):
         return patch(model['scale'], row, column, half), model['psd']
 
     guard = measure_expected(s, valid, fixed, None, None,
-                             initialize_covariance=covariance)
+                             initialize_covariance=covariance, masked_support=masked_support,
+                             search_radius_arcsec=POINT_SEARCH_RADIUS_ARCSEC)
     # POINT-EXPECTED's historical sky-field names are not celestial metadata
     # for this native AltAz map. Publication states the actual frame instead.
     guard.pop('expected_origin_sky', None)

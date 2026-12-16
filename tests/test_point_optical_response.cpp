@@ -255,6 +255,30 @@ TEST(PointOpticalResponse, TwoNetworkArrayNeedsCrossArrayCorroboration) {
     EXPECT_EQ(PointOpticalPlan::consider(alone)->for_network(n11)[1].state,PointOpticalState::unresolved);
 }
 
+TEST(PointOpticalResponse, AdvisoryCrossBandStillRequiresSameBandAndIndividualResponse) {
+    auto data=fixture();
+    data.resize(2);
+    for(auto &n:data) {n.array=2;n.network+=11;}
+    auto policy=request();
+    policy.a2000_cross_band_advisory=true;
+    const auto learned=PointOpticalEvidence::learn(data,policy);
+    const auto &network=learned->networks().front();
+    ASSERT_TRUE(network.reference_available);
+    EXPECT_FALSE(network.cross_array_required);
+    EXPECT_FALSE(network.cross_array_corroborated);
+    const auto restored=PointOpticalEvidence::restore_verified(policy,learned->networks(),learned->seed_identity());
+    const auto plan=PointOpticalPlan::consider(restored);
+    const auto &decisions=plan->for_network(data.front());
+    EXPECT_EQ(decisions[0].state,PointOpticalState::weak_response);
+    EXPECT_TRUE(decisions[1].retained());
+    EXPECT_EQ(decisions[5].state,PointOpticalState::sign_mismatch);
+    EXPECT_THROW(PointOpticalEvidence::restore_verified(request(),learned->networks(),learned->seed_identity()),std::invalid_argument);
+    data.back().values *= -1.;
+    const auto reversed=PointOpticalEvidence::learn(data,policy);
+    EXPECT_FALSE(reversed->networks().front().reference_available);
+    EXPECT_FALSE(PointOpticalPlan::consider(reversed)->for_network(data.front())[1].retained());
+}
+
 TEST(PointOpticalResponse, VerifiedRestoreIsDeterministicAndMembershipRejectsForeignBindings) {
     const auto data=fixture();const auto a=PointOpticalEvidence::learn(data,request());const auto b=PointOpticalEvidence::learn(data,request());
     EXPECT_DOUBLE_EQ(a->networks()[0].detectors[0].interval.lower,b->networks()[0].detectors[0].interval.lower);

@@ -4,7 +4,12 @@
 #include <citlali/core/pipeline/ptc_inverse_noise.h>
 #include <citlali/core/pipeline/ptc_empirical_map_handoff.h>
 #include <citlali/core/pipeline/val_empirical_map_handoff.h>
+#include <cstdlib>
+#include "point_native_schedule.h"
 #include "point_weighted_bindings.h"
+#include "point_band_support.h"
+#include "point_local_window.h"
+#include "point_partial_window.h"
 #include <citlali/core/pipeline/staged_output_directory.h>
 #include <citlali/core/utils/fits_handle.h>
 #include "point_recovery_bindings.h"
@@ -38,6 +43,7 @@ std::shared_ptr<const PointOpticalPlan> point_restore_health(const YAML::Node &r
         record["bootstrap_seed_policy"].as<std::string>()==std::string(PointOpticalEvidence::seed_policy) &&
         record["min_relative_response"].as<double>()==threshold,"POINT frozen health method/threshold differs");
     PointOpticalRequest request;request.min_relative_response=threshold;
+    request.a2000_cross_band_advisory=record["a2000_cross_band_advisory"].as<bool>(false);
     require(record["bin_seconds"].as<double>()==request.bin_seconds && record["confidence_level"].as<double>()==request.confidence_level &&
         record["bootstrap_samples"].as<std::size_t>()==request.bootstrap_samples,"POINT frozen uncertainty method differs");
     std::vector<PointOpticalNetworkEvidence> evidence;
@@ -63,7 +69,12 @@ std::shared_ptr<const PointOpticalPlan> point_restore_health(const YAML::Node &r
         citlali::cli::detail::validate_point_health_decision(record["networks"][i]["detectors"][d],point_optical_state_name(plan->decisions()[i][d].state),plan->decisions()[i][d].reason);
     return plan;
 }
-struct WeightedPointSegment {std::int64_t scan;std::vector<std::int64_t> slots;};
+using PointSlotRange=std::pair<std::int64_t,std::int64_t>;
+struct WeightedPointSegment {
+    std::int64_t scan;
+    std::vector<std::int64_t> slots;
+    PointSlotRange native{}, common{};
+};
 // Only fields actually consumed by later passes outlive CAL preparation.
 struct WeightedCalDomain {
     std::string observation_identity,cal_sha,rtc_identity;
@@ -73,12 +84,24 @@ struct WeightedCalDomain {
     std::vector<std::vector<std::uint16_t>> cal_causes;
 };
 struct WeightedPointNetwork {
-    WeightedCalDomain saved;PtcMatrix coordinates;double center_ra=0.,center_dec=0.;
+    WeightedCalDomain saved;PtcMatrix coordinates;
+    std::optional<citlali::cli::detail::CalSkyCenter> sky_center;
+    std::string telescope_identity;
     std::vector<WeightedPointSegment> segments;std::string processing_identity;
+    std::map<std::int64_t,PointSlotRange> scan_windows;
+    std::vector<bool> rtc_retained, cal_shortage;
+    bool support_entrant(std::size_t d,const PointOpticalDecision &health) const {
+        return rtc_retained.at(d) && (health.retained() ||
+            (health.state==PointOpticalState::prior_unavailable && cal_shortage.at(d)));
+    }
+    std::vector<int> rtc_losses;
+    std::string rtc_support_sha;
+    double grid_epoch=0., grid_tolerance=0.;
+    std::int64_t native_first=0, native_stride=1;
 };
 WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &ledger,const std::string &config_sha,
                                     citlali::cli::detail::PointStageApt &stage_apt, PointOpticalNetwork &o,
-                                    const citlali::cli::detail::PointCalNetwork *point_cal=nullptr,bool science=false) {
+                                    const citlali::cli::detail::PointCalNetwork *point_cal=nullptr,bool science=false,bool support=false) {
     WeightedPointNetwork n;
     auto s=load_saved_map_network(binding,ledger,true,true,&stage_apt,point_cal);
     require(science ? citlali::cli::detail::configured_science_scope(s.input,s.obsnum,0,2) :
@@ -93,27 +116,87 @@ WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &led
         const auto processing=s.root/"processing-scans.yaml";
         auto parsed=ledger.read_yaml(processing,binding["processing_sha256"].as<std::string>());
         processing_sha=std::move(parsed.first);scans=std::move(parsed.second);
-        published=map_selected_fields(s.root/"receipt.yaml","",{"processing_scans_sha256"});
+        published=map_selected_fields(s.root/"receipt.yaml","",{"processing_scans_sha256","window_support_sha256"});
     }
     n.processing_identity="sha256:"+processing_sha;
-    const auto intervals=citlali::cli::detail::validate_point_processing_binding(published,s.input,scans,processing_sha,processing_sha,s.native_times.size());
+    n.native_first=s.first; n.native_stride=s.factor;
+    const auto intervals=citlali::cli::detail::validate_point_processing_binding(published,s.input,scans,processing_sha,processing_sha,s.native_times.size(),support);
+    std::map<std::pair<std::int64_t,std::int64_t>,PointSlotRange> common_ranges;
+    if (support) {
+        const auto learning=point_cal ? point_cal->learning
+            : map_selected_fields(s.root/"learning-receipt.yaml","",{"window_support_sha256"});
+        const auto [digest,report]=citlali::cli::detail::read_acquisition_support_receipt(
+            ledger,s.root,learning,point_cal ? nullptr : &published);
+        n.rtc_support_sha=digest;
+        require(report["policy"].as<std::string>()==point_window_support_policy &&
+                report["schema"].as<std::string>()=="point-science-window-support/v1" &&
+                report["roster_state"].as<std::string>()=="stable" &&
+                report["interval"].as<std::string>()=="acquisition" &&
+                report["native_time_sha256"].as<std::string>()==s.learn["native_time_sha256"].as<std::string>() &&
+                report["network"].as<int>()==s.network && report["band"].as<int>()==s.array &&
+                report["observation"].as<int>()==s.obsnum &&
+                report["subobservation"].as<int>()==s.input["subobservation"].as<int>() &&
+                report["scan"].as<int>()==s.input["scan"].as<int>() &&
+                report["original_parent"].as<std::string>()==s.learn["original_parent"].as<std::string>() &&
+                report["effective_config_sha256"].as<std::string>()==config_sha &&
+                report["input_sha256"].as<std::string>()==binding["input"]["sha256"].as<std::string>(),
+                "PTC support requires the bound acquisition roster");
+        std::map<int,std::pair<std::string,std::string>> states;
+        for (const auto &row:report["roster"]) {
+            const auto ch=row["channel"].as<int>();
+            const auto state=row["state"].as<std::string>();
+            require((state=="prior_ineligible" || state=="support_excluded" || state=="retained") &&
+                    states.emplace(ch,std::pair{row["detector_occurrence"].as<std::string>(),state}).second,
+                    "PTC RTC support duplicate channel or unknown state");
+            if (state=="support_excluded") n.rtc_losses.push_back(ch);
+        }
+        require(states.size()==s.channels.size(),"PTC RTC support cohort differs from CAL");
+        for (std::size_t d=0; d<s.channels.size(); ++d) {
+            const auto &entry=states.at(s.channels[d]);
+            require(entry.first==s.learn["detectors"][d]["occurrence"].as<std::string>(),
+                    "PTC support native detector identity differs");
+            n.rtc_retained.push_back(entry.second=="retained");
+        }
+        n.grid_epoch=scans["grid_first_unix_seconds"].as<double>();
+        n.grid_tolerance=scans["association_tolerance_seconds"].as<double>();
+        require(std::isfinite(n.grid_epoch) && std::isfinite(n.grid_tolerance) && n.grid_tolerance>0,
+                "PTC support common scan relation invalid");
+        for (const auto &scan:scans["scans"]) {
+            const auto id=scan["scan"].as<std::int64_t>();
+            const auto scope=scan["science_slots"].as<std::vector<std::int64_t>>();
+            require(scope.size()==2 && scope[0]>=0 && scope[0]<scope[1],"PTC support scan scope invalid");
+            n.scan_windows.emplace(id,PointSlotRange{scope[0],scope[1]});
+            const auto spans=scan["support_window_slots"], native=scan["science_native"];
+            require(spans.IsSequence() && spans.size()==(native ? native.size() : 0),"PTC support native span binding missing");
+            auto end=scope[0];
+            for (std::size_t i=0; i<spans.size(); ++i) {
+                const auto span=spans[i].as<std::vector<std::int64_t>>();
+                require(span.size()==2 && span[0]>=end && span[1]>span[0] && span[1]<=scope[1],
+                        "PTC support native spans out of order");
+                common_ranges.emplace(std::pair{id,native[i][0].as<std::int64_t>()},PointSlotRange{span[0],span[1]});
+                end=span[1];
+            }
+        }
+    }
     o.observation_identity=s.observation_identity;o.cal_identity="sha256:"+s.cal_sha;o.array=s.array;o.network=s.network;o.detector_ids=s.detectors;
     o.source_mask_identity=o.cal_identity+":"+n.processing_identity+":delta-source-AltAz:radius-arcsec="+std::to_string(weighted_source_radii[s.array]);
-    o.science_blocks.assign(s.scheduled,-1);o.times_unix_sec.resize(s.scheduled);
-    Eigen::VectorXd times(s.scheduled);for(std::size_t t=0;t<s.scheduled;++t)times[t]=o.times_unix_sec[t]=s.native_times[s.first+t*s.factor];
+    o.science_blocks.assign(s.scheduled,-1);
     for(const auto &interval:intervals) {
         const auto lo=interval.first,hi=interval.past_last;WeightedPointSegment segment{interval.scan,{}};
         for(std::size_t t=0;t<s.scheduled;++t)if(const auto row=s.first+t*s.factor;row>=static_cast<std::size_t>(lo) && row<static_cast<std::size_t>(hi)) {
             require(o.science_blocks[t]<0,"POINT overlapping science support");o.science_blocks[t]=segment.scan;segment.slots.push_back(t);
         }
-        if(!segment.slots.empty())n.segments.push_back(std::move(segment));
+        segment.native={lo,hi};
+        if (support) segment.common=common_ranges.at({interval.scan,lo});
+        if(support || !segment.slots.empty())n.segments.push_back(std::move(segment));
     }
-    require(!n.segments.empty(),"POINT no processing science support");
+    require(!n.segments.empty() || (support && !n.scan_windows.empty()),"POINT no processing science support");
     o.values=PtcMatrix::Zero(s.scheduled,s.detectors.size());o.eligible=PtcMask::Zero(o.values.rows(),o.values.cols());o.source_free=o.eligible;
-    const auto ast=evaluate_ast_rtc_schedule(*s.observation.trajectory,*s.observation.offsets,s.observation.ra0,s.observation.dec0,times,AstRtcMapFrame::delta_source_altaz);
-    n.center_ra=s.observation.ra0;n.center_dec=s.observation.dec0;
-    const auto celestial=science ? std::optional<AstRtcScheduleEvaluation>{evaluate_ast_rtc_schedule(
-        *s.observation.trajectory,*s.observation.offsets,n.center_ra,n.center_dec,times,AstRtcMapFrame::fk5_tan)} : std::nullopt;
+    const auto native_pointing=citlali::cli::detail::weighted_point_native_schedule(
+        s.native_times,s.first,s.factor,s.scheduled,*s.observation.trajectory,
+        *s.observation.offsets,s.observation.sky_center,o.times_unix_sec,science);
+    n.sky_center=s.observation.sky_center;
+    n.telescope_identity=s.cal["AST_telescope"].as<std::string>();
     n.coordinates.resize(s.scheduled,2*s.detectors.size());
     for(std::size_t d=0;d<s.detectors.size();++d) {
         const auto &record=s.cal["detectors"][d];const auto count=record["available"].as<std::size_t>();
@@ -132,10 +215,14 @@ WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &led
             require(seen<count && slots[seen]==static_cast<std::int64_t>(t) && std::isfinite(values[seen]),"POINT CAL values/support join differs");
             o.values(t,d)=values[seen++];o.eligible(t,d)=o.science_blocks[t]>=0;
         }
-        require(seen==count,"POINT excess CAL values");const auto [gx,gy]=s.geometry[d];const auto xy=(celestial?*celestial:ast).detector_tangent_deg(gx,gy);
+        require(seen==count,"POINT excess CAL values");const auto [gx,gy]=s.geometry[d];const auto xy=native_pointing.map_coordinates(gx,gy);
         n.coordinates.col(2*d)=xy.col(0);n.coordinates.col(2*d+1)=xy.col(1);
-        const auto mask=ast.outside_source_radius(gx,gy,weighted_source_radii[s.array]);
+        const auto mask=native_pointing.source_offset.outside_source_radius(gx,gy,weighted_source_radii[s.array]);
         for(std::size_t t=0;t<s.scheduled;++t)o.source_free(t,d)=mask[t] && o.eligible(t,d);
+    }
+    if (support) {
+        for (std::size_t d=0;d<s.channels.size();++d)
+            n.cal_shortage.push_back(citlali::cli::detail::point_cal_support_shortage(s.cal_causes[d],o.science_blocks));
     }
     n.saved={std::move(s.observation_identity),std::move(s.cal_sha),std::move(s.rtc_identity),
              s.network,s.array,std::move(s.channels),std::move(s.detectors),std::move(s.cal_causes)};
@@ -168,7 +255,7 @@ public:
     const auto &health_plan() const { return health_plan_; }
     const std::string &first_request_sha() const { return first_request_sha_; }
     void set_first_request_sha(const std::string &sha) { first_request_sha_=sha; }
-    void prepare_or_recheck(const YAML::Node &request,const std::string &config_sha,bool science) {
+    void prepare_or_recheck(const YAML::Node &request,const std::string &config_sha,bool science,bool support) {
         if(ready()) {
             sources_.verify_reuse(request,config_sha);
             return;
@@ -184,18 +271,19 @@ public:
                 auto it=handoff_.begin();
                 require(it!=handoff_.end() && it->second.root==root,
                         "POINT CAL handoff missing, repeated or reordered network");
-                network=point_load_cal(binding_row,sources_.files,config_sha,sources_.apt,signal,&it->second,science);
+                network=point_load_cal(binding_row,sources_.files,config_sha,sources_.apt,signal,&it->second,science,support);
                 require(network.saved.network==it->first,"POINT CAL handoff network differs");
                 admitted_channels_+=it->second.channels.size();
                 handoff_.erase(it); // This network now lives in the immutable prepared domain.
             } else {
-                network=point_load_cal(binding_row,sources_.files,config_sha,sources_.apt,signal,nullptr,science);
+                network=point_load_cal(binding_row,sources_.files,config_sha,sources_.apt,signal,nullptr,science,support);
             }
             require(seen.insert(network.saved.network).second &&
                     network.saved.observation_identity==loaded.front().first.saved.observation_identity,
                     "weighted POINT network/observation domain differs");
-            require(network.center_ra==loaded.front().first.center_ra && network.center_dec==loaded.front().first.center_dec,
-                    "configured observation celestial centers differ");
+            require(network.sky_center==loaded.front().first.sky_center &&
+                    network.telescope_identity==loaded.front().first.telescope_identity,
+                    "configured observation telescope or celestial center differs between networks");
             arrays.at(network.saved.array)=true;
         }
         require(std::all_of(arrays.begin(),arrays.end(),[](bool v){return v;}),"weighted POINT requires all three arrays");
@@ -359,6 +447,11 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     const std::set<std::string> fields{"schema","stage","effective_config","networks","health","cycle_index","models","verbose","weighting_control","recovery"};
     for(const auto &e:request)require(fields.contains(e.first.as<std::string>()),"weighted POINT unknown request field");
     const bool science=request["schema"].as<std::string>()=="citlali-configured-weighted-science-v1";
+    const auto* trial_env=std::getenv("POINT_A2000_TRIAL");
+    const std::string trial=trial_env ? trial_env : "";
+    require(trial.empty() || (!science && (trial=="combined" || trial=="nw11" || trial=="nw12")),
+            "Invalid POINT 2 mm trial arm or mode");
+    const int map_network=trial=="nw11" ? 11 : trial=="nw12" ? 12 : -1;
     require(science || request["schema"].as<std::string>()=="citlali-configured-weighted-point-v1","configured MAP schema differs");
     require(science || workers<=12,"POINT worker budget exceeds profile");
     require(!request["recovery"] || request["stage"].as<std::string>()=="cycle","recovery cannot change health");
@@ -398,7 +491,9 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         "POINT observation session requires the configured ordinary worker budget");
     require(!science || (!comparison && !request["recovery"] && !cfg["products"]["fit_diagnostics"].as<bool>() && !config["coadd"]["enabled"].as<bool>()),
             "SCIENCE compact route excludes POINT diagnostics, recovery and coadds");
-    cal.prepare_or_recheck(request,config_sha,science);
+    const bool window_support=cfg["rtc"] && cfg["rtc"]["window_support"];
+    require(!window_support || cfg["rtc"]["window_support"].as<std::string>()==point_window_support_policy,"unknown POINT/SCIENCE window support policy");
+    cal.prepare_or_recheck(request,config_sha,science,window_support);
     if(!reused)cal.set_first_request_sha(request_sha);
     const auto &networks=cal.networks();
     if(science)
@@ -416,6 +511,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         citlali::cli::detail::PointPhaseClock clock;
         PointOpticalExecutionReport health_execution;
         PointOpticalRequest health_request;health_request.min_relative_response=threshold;
+        health_request.a2000_cross_band_advisory=!trial.empty();
         citlali::cli::detail::PointPhaseClock part;
         const auto finish_part=[&](const char *name) {
             auto row=performance["health_timing"][name];
@@ -478,6 +574,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         health_sha=saved.first;health=point_restore_health(saved.second,threshold);
     }
     require(health && health->evidence_handle()->networks().size()==networks.size(),"POINT health network cohort differs");
+    require(health->evidence_handle()->request().a2000_cross_band_advisory==!trial.empty(),
+            "POINT frozen optical policy differs from map request");
     const int cycle=request["cycle_index"].as<int>();require(cycle>=0 && (cycle==0 || (cfg["feedback"]["enabled"].as<bool>() && cycle<=cfg["feedback"]["max_iters"].as<int>())),"POINT cycle outside configured budget");
     require((cycle==0 && (!request["models"] || request["models"].size()==0)) || (cycle>0 && request["models"].size()==3),"POINT feedback model set differs");
     std::string recovery_role,recovery_sha;YAML::Node recovery;
@@ -506,7 +604,9 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 const auto x=networks[i].coordinates(t,2*d),y=networks[i].coordinates(t,2*d+1);if(std::isfinite(x)&&std::isfinite(y)){ex=std::max(ex,std::abs(x));ey=std::max(ey,std::abs(y));}
             }
         }
-        auto wcs=science ? AstRtcTanGrid::centered(networks.front().center_ra,networks.front().center_dec,pixel,ex,ey) : AstRtcTanGrid::source_offset(pixel,ex,ey);
+        const auto &center=networks.front().sky_center;
+        auto wcs=science ? AstRtcTanGrid::centered(center.value().ra_rad,center.value().dec_rad,pixel,ex,ey)
+                         : AstRtcTanGrid::source_offset(pixel,ex,ey);
         if(bracket)
             wcs=citlali::cli::detail::configured_bracket_grid(cfg["map"]["target_grid"],wcs);
         mapmaking::ForwardMapGrid grid{wcs.rows,wcs.columns,"CAL-health-independent-grid:"+config_sha+":"+weighted_arrays[array]};
@@ -514,6 +614,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         std::vector<double> values;std::vector<mapmaking::ForwardMapMember> members;std::size_t contributors=0;
         YAML::Node plan;plan["schema"]=(science?"citlali-weighted-science-map-plan-v1":"citlali-weighted-point-map-plan-v1");plan["request_sha256"]=request_sha;plan["cycle_index"]=cycle;
         plan["frozen_health_identity"]="sha256:"+health_sha;plan["array"]=weighted_arrays[array];plan["observation"]=networks.front().saved.observation_identity;
+        if(!trial.empty() && array==2)plan["point_a2000_trial"]=trial;
         if(comparison)plan["weighting_control"]=control;
         plan["target_grid_policy"]="all science-supported original CAL coordinates, frozen before optical and noise exclusions";
         if(bracket)plan["target_grid_policy"]="explicit common centered SCIENCE grid; admitted samples must fit";
@@ -544,9 +645,42 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         std::vector<std::pair<std::size_t,std::size_t>> jobs;
         std::vector<std::vector<bool>> contributed_by_network(networks.size());
         for(std::size_t ni=0;ni<networks.size();++ni)if(networks[ni].saved.array==array) {
+            if (window_support)
+                require(rank>0 && static_cast<std::size_t>(rank)<=networks[ni].saved.detectors.size(),
+                        "PTC configured rank outside network detector count");
             contributed_by_network[ni].resize(networks[ni].saved.detectors.size(),false);
             for(std::size_t si=0;si<networks[ni].segments.size();++si)jobs.emplace_back(ni,si);
         }
+        const bool local_support=window_support && !science;
+        const bool point_overlap=local_support && !comparison && !injected && map_network<0;
+        const bool partial=citlali::cli::detail::PointPartialWindowScope{
+            window_support,science,weighted_arrays[array],comparison,injected.has_value(),map_network
+        }.enabled();
+        std::vector<citlali::cli::detail::PointSegmentRange> ranges;
+        if (partial) {
+            ranges.reserve(jobs.size());
+            plan["partial_window_policy"]=citlali::cli::detail::point_partial_window_policy;
+        }
+        std::map<std::int64_t,std::set<std::int64_t>> boundaries;
+        if (local_support) for (const auto &n:networks) if (n.saved.array==array) {
+            for (const auto &[scan,span]:n.scan_windows)
+                boundaries[scan].insert({span.first,span.second});
+            for (const auto &seg:n.segments)
+                boundaries[seg.scan].insert({seg.common.first,seg.common.second});
+        }
+        // This optional observer records coverage after projection. Its archive
+        // center is never supplied to health, cleaning, feedback or fitting.
+        YAML::Node audit;
+        if (local_support) if (const char *file=std::getenv("POINT_WINDOW_AUDIT")) {
+            const auto input=YAML::LoadFile(file);
+            require(input["observation"].as<std::string>()==networks.front().saved.observation_identity,
+                    "Window audit observation differs");
+            if (input["array"].as<std::string>()==weighted_arrays[array]) audit=input;
+        }
+        const bool observe=audit.IsMap();
+        const auto aperture=observe ? audit["center_arcsec"].as<std::vector<double>>() : std::vector<double>{};
+        const auto focus=observe ? audit["window"].as<std::vector<std::int64_t>>() : std::vector<std::int64_t>{};
+        if (observe) require(aperture.size()==2 && focus.size()==3,"Window audit scope differs");
         const auto segment_report=citlali::utils::ordered_parallel_batches(jobs.size(),execution,
             [&](std::size_t job) {
                 const auto [network_index,segment_index]=jobs[job];
@@ -561,10 +695,74 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 const auto rows=segment.slots.size(),cols=s.detectors.size();PtcMatrix original(rows,cols),operand=PtcMatrix::Zero(rows,cols);
                 PtcMask eligible(rows,cols),source_free(rows,cols),model_supported=PtcMask::Ones(rows,cols);
                 PtcMatrix added;PtcMask injection_supported;
+                YAML::Node segment_support;
+                if (window_support) {
+                    segment_support["policy"]=std::string(point_window_support_policy);
+                    segment_support["native_first"]=segment.native.first;
+                    segment_support["native_past_last"]=segment.native.second;
+                    segment_support["common_first"]=segment.common.first;
+                    segment_support["common_past_last"]=segment.common.second;
+                    segment_support["scheduled_slots"]=rows;
+                    segment_support["entered_channels"]=YAML::Node(YAML::NodeType::Sequence);
+                    segment_support["excluded"]=YAML::Node(YAML::NodeType::Sequence);
+                    for (std::size_t d=0; d<cols; ++d) {
+                        if (!n.support_entrant(d,decisions[d])) continue;
+                        segment_support["entered_channels"].push_back(s.channels[d]);
+                        if (!rows) {
+                            YAML::Node loss;loss["channel"]=s.channels[d];loss["detector_id"]=s.detectors[d];
+                            loss["reason"]="no-scheduled-slots";loss["eligible_samples"]=0;
+                            segment_support["excluded"].push_back(loss);
+                        }
+                    }
+                    if (!rows) {
+                        output.evidence["network"]=s.network;output.evidence["scan"]=segment.scan;
+                        output.evidence["window_support"]=segment_support;return output;
+                    }
+                }
+                const bool watch=observe && segment.scan==focus[0] &&
+                    segment.common.first<focus[2] && segment.common.second>focus[1];
+                std::vector<int> bins(rows,-1);
+                std::vector<std::int64_t> edges;
+                std::vector<std::uint64_t> mapped;
+                if (local_support) {
+                    const auto &all=std::as_const(boundaries).at(segment.scan);
+                    edges.assign(all.lower_bound(segment.common.first),all.upper_bound(segment.common.second));
+                    mapped.resize(edges.size()-1);
+                    for (std::size_t t=0;t<rows;++t) {
+                        const auto row=n.native_first+n.native_stride*segment.slots[t];
+                        const auto lo=segment.common.first+row-segment.native.first;
+                        const auto i=std::upper_bound(edges.begin(),edges.end(),lo)-edges.begin()-1;
+                        if (i>=0 && std::size_t(i)<mapped.size() && citlali::cli::detail::point_row_inside(
+                                row,segment.native,segment.common,{edges[i],edges[i+1]})) bins[t]=int(i);
+                    }
+                }
+                std::uint64_t scheduled_core=0,eligible_core=0,mapped_core=0,unknown_xy=0,ambiguous_core=0;
+                double core_weight=0;
+                auto core=[&](std::size_t t,std::size_t d) {
+                    const auto slot=segment.slots[t];
+                    const auto dx=3600*n.coordinates(slot,2*d)-aperture[0];
+                    const auto dy=3600*n.coordinates(slot,2*d+1)-aperture[1];
+                    return dx*dx+dy*dy<=weighted_beams[array]*weighted_beams[array];
+                };
+                auto inside=[&](std::size_t t) {
+                    return citlali::cli::detail::point_row_inside(n.native_first+n.native_stride*segment.slots[t],
+                        segment.native,segment.common,{focus[1],focus[2]});
+                };
                 if(injected) {added=PtcMatrix::Zero(rows,cols);injection_supported=PtcMask::Ones(rows,cols);}
                 std::size_t source_free_injected=0;double source_free_power=0.;
                 for(std::size_t t=0;t<rows;++t)for(std::size_t d=0;d<cols;++d) {
-                    const auto slot=segment.slots[t];original(t,d)=signal.values(slot,d);eligible(t,d)=signal.eligible(slot,d) && decisions[d].retained();source_free(t,d)=signal.source_free(slot,d);
+                    const auto slot=segment.slots[t];original(t,d)=signal.values(slot,d);eligible(t,d)=signal.eligible(slot,d) && decisions[d].retained() && (!window_support || n.rtc_retained[d]);source_free(t,d)=signal.source_free(slot,d);
+                    if(watch && n.support_entrant(d,decisions[d])) {
+                        if (inside(t)) {
+                            if (!std::isfinite(n.coordinates(slot,2*d)) || !std::isfinite(n.coordinates(slot,2*d+1))) ++unknown_xy;
+                            else if(core(t,d)) {++scheduled_core; if(eligible(t,d)) ++eligible_core;}
+                        } else if(core(t,d)) {
+                            const auto row=n.native_first+n.native_stride*slot;
+                            const auto first=segment.common.first+row-segment.native.first;
+                            const auto last=segment.common.second-(segment.native.second-row);
+                            if(first<focus[2] && last>=focus[1]) ++ambiguous_core;
+                        }
+                    }
                     if(injected && eligible(t,d)) {
                         const auto q=injected->at(3600*n.coordinates(slot,2*d),3600*n.coordinates(slot,2*d+1));
                         injection_supported(t,d)=q.support!=FruitModelSupport::unavailable;
@@ -581,7 +779,10 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 const auto identity="sha256:"+request_sha+":network="+std::to_string(s.network)+":segment="+std::to_string(segment_index);
                 const auto residual=FruitResidual::subtract(identity+":CAL-minus-model",original,eligible,std::move(operand),std::move(model_supported));
                 PtcSolverRequest solver;solver.rank=rank;
-                auto result=inverse_noise_fruit(residual,source_free,solver,identity,weighting);const auto &noise=result.noise;
+                auto result=inverse_noise_fruit(residual,source_free,solver,identity,weighting,
+                    window_support ? PointWindowSupport::per_band_33_percent_v1 : PointWindowSupport::historical,
+                    point_overlap ? std::span<const int>(s.channels) : std::span<const int>{});
+                const auto &noise=result.noise;
                 PtcMapPublicationIdentity id{identity,identity+":apply","sha256:"+s.cal_sha,s.rtc_identity,n.processing_identity,s.observation_identity,
                     "scan="+std::to_string(segment.scan)+":"+identity,identity+":retained",s.network,array,solver.rank,s.detectors,segment.slots};
                 const auto q=PtcMapPublication::bind_verified_segment(std::move(id),std::move(result.total),noise.cleaned.causes,noise.fit.converged);
@@ -597,12 +798,38 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 std::size_t unavailable=0;double lowest=INFINITY,highest=0;
                 for(std::size_t d=0;d<cols;++d) {
                     records.push_back({s.detectors[d],noise.detectors[d]});const auto &nd=noise.detectors[d];
+                    if (window_support && n.support_entrant(d,decisions[d])) {
+                        if (!nd.window_exclusion.empty()) {
+                            auto loss=point_noise_record(nd);loss["reason"]=n.cal_shortage[d] ?
+                                "no-cal-science-samples-after-readout-exclusions" : nd.window_exclusion;
+                            if (nd.window_exclusion=="insufficient-pairwise-initialization-overlap") {
+                                const auto found=std::find_if(result.overlap_losses.begin(),result.overlap_losses.end(),
+                                    [d](const auto &entry){return entry.column==d;});
+                                require(found!=result.overlap_losses.end(),"POINT overlap evidence missing");
+                                loss["conflicting_peers"]=found->peers;
+                                loss["zero_overlap_peers"]=found->zero_overlap;
+                            } else loss["application_opportunities"]=nd.application_opportunities;
+                            if (partial && watch && cycle==0 && nd.eligible_count==0) {
+                                std::map<unsigned,std::size_t> causes;
+                                for (const auto slot:segment.slots) ++causes[s.cal_causes.at(d).at(slot)];
+                                for (const auto &[mask,count]:causes)
+                                    loss["cal_mask_counts"][std::to_string(mask)]=count;
+                            }
+                            loss["channel"]=s.channels[d];loss["detector_id"]=s.detectors[d];
+                            segment_support["excluded"].push_back(loss);
+                        } else if (!nd.map_coefficient || (noise.cleaned.causes.col(d)==8).any()) {
+                            auto failure=point_noise_record(nd);failure["channel"]=s.channels[d];
+                            failure["fit_stopping_reason"]=noise.fit.stopping_reason;
+                            segment_support["unclassified_failures"].push_back(failure);
+                        }
+                    }
                     if(nd.map_coefficient){lowest=std::min(lowest,*nd.map_coefficient);highest=std::max(highest,*nd.map_coefficient);}
                     if(decisions[d].retained() && !nd.map_coefficient)++unavailable;
                     if(verbose || (decisions[d].retained() && !nd.map_coefficient)) {
                         auto e=point_noise_record(nd);e["detector_id"]=s.detectors[d];e["channel"]=s.channels[d];evidence["detector_details"].push_back(e);
                     }
                 }
+                if (window_support) evidence["window_support"]=segment_support;
                 evidence["health_retained_without_map_weight"]=unavailable;point_number(evidence,"map_weight_min",lowest);point_number(evidence,"map_weight_max",highest>0?highest:NAN);
                 PtcMask mapped_support;
                 if(comparison || injected) {
@@ -616,19 +843,36 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     domain.update(":slots:");for(const auto slot:segment.slots)domain.update(std::to_string(slot)+",");
                     evidence["ordered_domain_sha256"]=domain.finish();
                 }
-                if(!q->retained()) {
+                auto record_coverage=[&]() {
+                    if (!result.overlap_losses.empty()) {
+                        evidence["weighted_channels"]=std::count_if(noise.detectors.begin(),noise.detectors.end(),
+                            [](const auto &d){return d.map_coefficient.has_value();});
+                        evidence["mapped_channels"]=std::count(contributed.begin(),contributed.end(),true);
+                    }
+                    for(std::size_t i=0;i<mapped.size();++i) if(mapped[i]) {
+                        YAML::Node bin;bin.push_back(edges[i]);bin.push_back(edges[i+1]);bin.push_back(mapped[i]);
+                        evidence["mapped_windows"].push_back(bin);
+                    }
+                    if(watch) {
+                        auto row=evidence["source_coverage"];
+                        row["network"]=s.network;row["native_first"]=segment.native.first;row["native_past_last"]=segment.native.second;
+                        row["scheduled_core"]=scheduled_core;row["eligible_core"]=eligible_core;row["mapped_core"]=mapped_core;
+                        row["map_weight"]=core_weight;row["unknown_coordinates"]=unknown_xy;row["ambiguous_core"]=ambiguous_core;
+                    }
+                };
+                if(!q->retained() || (array==2 && map_network>=0 && s.network!=map_network)) {
                     if(comparison || injected)evidence["mapped_support_sha256"]=point_support_digest(mapped_support);
-                    output.evidence=std::move(evidence);return output;
+                    record_coverage();output.evidence=std::move(evidence);return output;
                 }
                 const auto g=PtcEmpiricalCoefficients::publish(q,identity+":coefficients",identity+":noise",std::move(records),q->identity().support_reference,weighting);
                 const auto admission=ValEmpiricalMapAdmission::bind(q,g,{q->identity().publication,q->identity().cal_parent,q->identity().rtc_grid,q->identity().detectors,q->identity().slots});
-                for(std::size_t t=0;t<rows;++t)for(std::size_t d=0;d<cols;++d)if(q->member(t,d)) {
-                    const auto slot=segment.slots[t];const auto decision=admission.at(t,d,s.cal_causes[d][slot]);if(!decision.pass())continue;
-                    const auto weight=g->value(decision.coefficient_qc,t,d);require(weight.has_value(),"POINT admitted coefficient absent");
-                    const auto [x,y]=wcs.continuous_pixel(n.coordinates(slot,2*d),n.coordinates(slot,2*d+1));
-                    const auto p=mapmaking::containing_pixel(grid,x,y);
-                    require(!bracket || p.has_value(),"bracket SCIENCE contributing sample outside requested grid");
-                    if(p) {members.push_back({values.size(),*p,*weight});values.push_back(q->values()(t,d));
+                for(std::size_t t=0;t<rows;++t)for(std::size_t d=0;d<cols;++d) {
+                    const auto p=citlali::cli::detail::append_weighted_native_map_member(*q,*g,admission,t,d,
+                        s.cal_causes,n.coordinates,wcs,grid,bracket,values,members);
+                    if(p) {
+                        const auto slot=segment.slots[t];
+                        if(local_support && bins[t]>=0) ++mapped[bins[t]];
+                        if(watch && inside(t) && core(t,d)) {++mapped_core; core_weight+=members.back().coefficient;}
                         if(comparison || injected)mapped_support(t,d)=1;
                         for(std::size_t k=0;k<reference_models.size();++k) {
                             const auto projected=reference_models[k].at(3600*n.coordinates(slot,2*d),3600*n.coordinates(slot,2*d+1));
@@ -645,7 +889,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 }
                 if(comparison || injected)evidence["mapped_support_sha256"]=point_support_digest(mapped_support);
 
-                output.evidence=std::move(evidence);return output;
+                record_coverage();output.evidence=std::move(evidence);return output;
             },
             [&](std::size_t job,SegmentOutput output) {
                 const auto network_index=jobs[job].first;
@@ -654,11 +898,63 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 values.insert(values.end(),output.values.begin(),output.values.end());
                 for(std::size_t k=0;k<reference_values.size();++k)
                     reference_values[k].insert(reference_values[k].end(),output.reference_values[k].begin(),output.reference_values[k].end());
-                for(std::size_t d=0;d<output.contributed.size();++d)
+                if (partial) {
+                    require(ranges.size()==job,"POINT segment order differs");
+                    ranges.push_back({offset,values.size(),std::move(output.contributed)});
+                }
+                else for(std::size_t d=0;d<output.contributed.size();++d)
                     contributed_by_network[network_index][d]=contributed_by_network[network_index][d] || output.contributed[d];
                 plan["segments"].push_back(output.evidence);
             });
         record_phase("prepare_clean_and_project_"+weighted_arrays[array],array_clock,segment_report);
+        if (window_support) {
+            std::vector<citlali::cli::detail::PointBandSupportNetwork> rosters;
+            for (std::size_t i=0; i<networks.size(); ++i) {
+                const auto &n=networks[i];
+                if (n.saved.array!=array) continue;
+                const auto &decisions=health->for_network(optical[i]);
+                std::vector<int> entered;
+                for (std::size_t d=0; d<n.saved.channels.size(); ++d)
+                    if (n.support_entrant(d,decisions[d])) entered.push_back(n.saved.channels[d]);
+                rosters.push_back({n.saved.network,std::move(entered),n.rtc_losses,n.rtc_support_sha,
+                                   n.scan_windows,n.grid_epoch,n.grid_tolerance});
+            }
+            auto report=citlali::cli::detail::point_band_support(rosters,plan["segments"]);
+            if (point_overlap) report["overlap_policy"]=std::string(point_overlap_policy);
+            if(local_support) citlali::cli::detail::apply_point_local_disposition(report,point_overlap);
+            if (partial) {
+                require(ranges.size()==jobs.size(),"POINT segment count differs");
+                report["partial_window_policy"]=citlali::cli::detail::point_partial_window_policy;
+                const auto omit=citlali::cli::detail::plan_point_partial_windows(report,true);
+                for (const auto i:omit)
+                    require(ranges.at(i).end-ranges.at(i).first==report["segments"][i]["omitted_members"].as<std::size_t>(),
+                            "POINT omitted segment projection differs");
+                citlali::cli::detail::omit_point_segments(ranges,omit,values,members);
+                for(std::size_t i=0;i<ranges.size();++i) if(!omit.contains(i)) {
+                    auto &used=contributed_by_network[jobs[i].first];
+                    for(std::size_t d=0;d<used.size();++d) used[d]=used[d] || ranges[i].contributed.at(d);
+                }
+                report["projected_members_after_exclusion"]=members.size();
+            }
+            report["schema"]="point-science-band-window-support/v1";
+            report["policy"]=std::string(point_window_support_policy);
+            for (const auto *name:{"observation","array","cycle_index","request_sha256"}) report[name]=plan[name];
+            const auto path=output.parent_path()/("window-support-"+weighted_arrays[array]+".yaml");
+            std::string sha;write_yaml(path,report,&sha);plan["window_support_sha256"]=sha;
+            if(observe) {
+                YAML::Node receipt;receipt["target"]=audit;receipt["radius_arcsec"]=weighted_beams[array];
+                receipt["cycle_index"]=cycle;receipt["support_sha256"]=sha;
+                receipt["status"]=report["status"];receipt["historical_status"]=report["historical_status"];
+                for(const auto &w:report["windows"])
+                    if(w["historical_status"] || w["status"].as<std::string>()!="pass" ||
+                       (w["scan"].as<int>()==focus[0] && w["common_first"].as<int>()==focus[1]))
+                        receipt["windows"].push_back(w);
+                for(const auto &s:plan["segments"]) if(s["source_coverage"]) receipt["networks"].push_back(s["source_coverage"]);
+                write_yaml(fs::path(audit["directory"].as<std::string>())/("coverage-M"+std::to_string(cycle)+".yaml"),receipt);
+            }
+            require(report["status"].as<std::string>()=="pass","PTC window support stop: "+
+                    report["status"].as<std::string>()+"; "+path.string());
+        }
         for(std::size_t ni=0;ni<networks.size();++ni)if(networks[ni].saved.array==array)
             for(std::size_t d=0;d<contributed_by_network[ni].size();++d)if(contributed_by_network[ni][d]) {
                 ++contributors;plan["contributing_channels"][std::to_string(networks[ni].saved.network)].push_back(networks[ni].saved.channels[d]);

@@ -16,6 +16,212 @@ Apply it to the next POINT/SCIENCE qualification round. The submitted 137554
 trial (`run-085d9c1d51496ad0`) uses a fresh build tree.
 [Build workflow](../spack/README.md#incremental-development-builds)
 
+## POINT development default and map performance probe — 2026-12-16
+
+Grant selected the combined RTC optimizations after the six paired comparisons
+on Unity matched. See [scope and evidence](../tools/point_survey/map_benchmark.md).
+Requalification of the new defaults and the separate opt-in map benchmark
+are pending owner execution. No change to integration or production status.
+
+## Combined horizontal POINT candidate for 131228 — 2026-12-14
+
+Grant requested this Tier 2 POINT module increment on clean
+`codex/point-overlap-20261214` in `point-overlap-20261214/citlali-refactor`
+at local development baseline `44a649b9aa9496b8d1e9e64d8f25f15d2c6053b4`.
+Preflight covered Engineering Governance, Timestream Successor Governance,
+Review and Conformance, ADR 0018 and the [selected recipe](../validation/point_baseline_2026-12-14/README.md).
+Grant owns all builds, tests, transfers and reductions.
+
+Bring the optical RTC arm of `92592fdbf3699cb5d9d2c325ed50f8aa2d9ca2bc`
+into the configured POINT candidate. Keep paired reentry for unresolved
+events and use the stricter optical treatment on recovered planet crossings.
+The survey input adapter owns the four known telescope repairs and their
+provenance. Preserve original files, per-network occurrences, x/r validity,
+time, APT assignments, native AST projection in arcsec and the 33% rule.
+One additional native track per active planet network, temporary detector
+geometry and derived March input files are expected. No new science veto,
+SCIENCE or BEAM change. Stop on ambiguous bindings or unverified timing.
+
+Require incremental Mac Spack qualification including both slew directions,
+phase and gap tests at the mask and map, optical vetoes, reentry, overlap
+and mixed-window cases, plus March and ordinary input controls. Replay
+131228 with no special clock or planet treatment. Compare RTC losses
+to the original survey and record the table outcome. All runtime results,
+combined planet and March map checks, broader gates, Unity qualification
+and independent exact-revision review are pending. No integration,
+publication, production activation or cleanup.
+
+## POINT development baseline selected — 2026-12-14
+
+Grant selected the [paired recovery and network-window recipe](../validation/point_baseline_2026-12-14/README.md)
+at `62f005b5b995e7bf4390717388704faff2118a65`. The recipe explicitly enables
+paired reentry. Grant's incremental Mac build passed 49 focused checks.
+151601 and control 151599 both reached M9 with eligible three-band tables.
+151599 retained its previous band results. The 151601 1.4 mm source aperture
+lost NW9 at M2 in one window. Track [NW9 convergence](RETAINED_DEBT.md#point-151601-nw9-convergence)
+and distinguish feedback and publication noise estimates in the survey.
+
+Across separate trials 69 of 72 have produced eligible tables. The combined
+planet treatment, March input handling, exact-revision review, broader gates,
+Unity qualification and fresh survey remain pending. This records a local
+development choice only. Grant owns execution and publication.
+
+## POINT mixed support losses in a failed network window — 2026-12-14
+
+Grant requested this Tier 2 follow-up on the clean POINT module worktree
+`point-overlap-20261214/citlali-refactor`, branch `codex/point-overlap-20261214`,
+parent `cf2b7efbad8d224a44b2e681f6025be233a9d6b9`. Preflight covered
+Engineering Governance, Timestream Successor Governance, Review and Conformance
+and the Dec 12 and 13 POINT baselines. Grant owns all execution.
+
+The parent passed 45 focused Mac checks and reproduced the 151599 table.
+151601 M0 recovered NW1 and NW4, then stopped at 1.4 mm. NW8 had one inherited
+exclusion, two diagnosed support shortages and 35 iteration-limit losses.
+The zero-output classifier admitted only zero-input exclusions. Repair this
+in the POINT disposition of PTC evidence. Keep the estimator unchanged.
+
+Only ordinary weighted POINT can pair identified support shortages with
+iteration exhaustion. Require the exact channel roster, zero output, evidence
+for each cause and an actual mapped peer in the same time window. Preserve
+the 33% test on the remaining networks, including inherited losses. Report
+losses including the whole omitted network separately. Unknown causes and
+inconsistent evidence cannot enable continuation. No change to the separate
+2 mm partial-projection rule, SCIENCE, BEAM, timing, masks, weights or fits.
+Work is confined to support receipts on failed windows, with no additional
+timestream buffers. Source coverage is a diagnostic only.
+
+Use the incremental Mac Spack CLI and frozen POINT launcher. Require moving
+mask and both-slew native pointing fixtures (ADR 0018), support regressions
+including the saved NW8 failure, and paired recovery on 151601 and 151599.
+Compare native times, calibrated inputs, coverage, centroids and final table
+eligibility. Focused tests, replays, broader gates, Unity qualification and
+independent exact-revision review remain pending. No integration, push,
+production activation or cleanup.
+
+## POINT window overlap candidate — 2026-12-14
+
+Grant requested a matched Mac replay of 151601 and control 151599 on clean
+`codex/point-overlap-20261214`, based on the paired reentry candidate
+`05b7c4b5f72339d86d5bc885088992b86f6d25ff`. Tier 2, one PTC module experiment.
+Preflight covered Engineering Governance, Timestream Successor Governance
+and Review and Conformance. Preserve native network time (ADR 0018), scan
+membership, RTC masks, source protection, optical selection, rank, FRUIT,
+weights and the existing per-band support decision.
+
+In Grant's Mac diagnostic `trial-p0vakx0u` the original M0 scan index 1
+had four pairs with no common samples on NW1 and twenty on NW4. Omitting NW1 channel
+14 and NW4 channel 23 in a separate fit restored 284 and 113 weighted
+detectors respectively. The diagnostic did not publish a map.
+
+For ordinary weighted POINT with window support, PTC responds only to the
+specific covariance initialization shortage. On the admitted network
+columns, connect pairs sharing fewer than two eligible native rows. Remove
+the highest remaining degree first, then prefer removing fewer samples,
+then lower channel number. Undo redundant removals in reverse order.
+Recompute donor support, noise and cleaning once from the original segment
+residual. Record losses in the band receipt and preserve failures. Start
+fresh each segment and pass. No changes to SCIENCE, BEAM or injected,
+isolated-network and weighting-comparison diagnostics. Extra work and a
+second temporary fit are confined to this failure path.
+
+Compare the two paired-reentry arms against their saved Mac controls.
+Check input and time identity, M0 masks and weights, later re-entry, losses,
+three-band tables and archive centroid distances. Focused Mac tests, matched
+replays, broader regression, Unity qualification and independent exact-SHA
+review are pending. No integration, production activation or push.
+
+## POINT 151601 paired reentry trial — 2026-12-13
+
+Grant requested a matched 151601 replay with 151599 as control on clean
+`codex/point-clock-20261212` at fa7ac67069f703175230f0d769c2f45f88290a4f.
+This Tier 2 RTC event-treatment experiment leaves the default unchanged.
+Only configured POINT with `CITLALI_POINT_REENTRY=paired-v1` may narrow
+the operational mask of an unresolved natural event. Its physical recovery
+remains unknown. Keep all seed guards and affected rows, with an additional
+0.5 s on either side. Search outwards in approximately 0.25 s steps in
+the same physical run for two quiet seconds in original paired x/r.
+Exclude invalid, outside-processing, transient and candidate evidence.
+Each of four half-second blocks needs at least 16 samples, positive
+1.4826 MAD and excursions within 8 such scales. Require scale ratio at
+most 3 and block median span at most 3 median scales per coordinate.
+Across flanks require the same ratio and agreement within 3 larger
+scales or retain only the longer side (later on ties). Unconfirmed
+sides stay masked to the run boundary. No level correction or gap filling.
+These thresholds are trial settings, not established science cuts.
+
+The mask union feeds existing stable domains and finite filter footprints,
+with original validity and native row identities. Preserve per-network
+times through AST and weighted mapping (ADR 0018), spectral and band
+checks, optical decisions and the M0–M9 recipe. Keep first and final event
+masks in acquisition receipts. Stop on a masked sample leak. Compare both
+settings for both pointings by detector identity, final contributing counts,
+table eligibility and archive centroids. Report losses and stopped arms.
+Check for residual jumps, control degradation and changes in source
+coverage before adoption. Local candidate only. Focused Unity Spack tests,
+matched runs, broader regression gates and independent exact-revision review
+pending. No integration, activation or publication.
+
+## Horizontal POINT development baseline — 2026-12-13
+
+Grant selected the [clock and local window baseline](../validation/point_baseline_2026-12-13/README.md)
+after the 123426 replay. Ordinary weighted 2 mm POINT with per-band support
+now uses the successful partial-window rule without a trial switch. Retain
+the original 33% check, native clocks, source treatment and fit decisions.
+Other bands and SCIENCE retain their previous behavior. Track the
+[NW12 jumps](RETAINED_DEBT.md#point-123426-nw12-jumps) separately.
+
+The survey plus targeted replays yielded 60 eligible tables in 72 pointings.
+This is the comparison set for a fresh survey. Finish bounded POINT changes,
+review and qualify the exact revision, have Grant publish it, then run all
+72 from scratch before selecting the batch BEAM inputs. Default-path tests,
+independent review, publication and the fresh survey are pending.
+
+## POINT partial network loss trial — 2026-12-13
+
+The owner requested a bounded test for Neptune 123426 on POINT
+`d185ceb13b3425a91ebe6b94f9dd28fe0460a311`. Unity job 3127052 confirmed the
+12 native clock axes on each bracket, including −1 s on NW9, NW11 and NW12.
+123424 published a three-band table at M9. At 123426 M0, scan 3, 268 of
+289 NW12 entrants had no eligible input. The other 21 supplied 12,192 map
+members, so the fully empty network exception did not apply. NW11 supplied
+208,810. See the two owner-collected observation receipts and the M0 band
+receipt under point-clock-replay run
+`c9a979975b588305bc02324484d2cab23da49d9bc36933d47e3d126da6770e9b`.
+
+For the matched replay only, opt in with `POINT_PARTIAL_WINDOW_TRIAL=a2000`.
+First report the proposed decision against the frozen M0 receipt. An existing
+band stop can be recovered if exactly one converged network loses over 33%
+of its active channels solely to zero eligible input, contributes a nonempty
+projection, and spans exactly the physical window. Require a mapped peer in
+that interval and a passing remaining band including inherited losses.
+Exclude that projection before accumulation and feedback, retaining the
+original counts, weight loss, coverage and cause masks. Ambiguity still stops.
+No change to timing, ALS, optical decisions, fit or table eligibility.
+Use the stable archive 1.1 mm M0 position only to measure coverage in a 10″
+radius. The archive 2 mm fit moved 48″. Inspect the three final maps and
+centroids together before deciding on use. Focused tests, Unity replay,
+broader gates, independent review and adoption are pending.
+
+## POINT clock qualification for the 123425 brackets — 2026-12-12
+
+This candidate applies the [global UTC second decision](GLOBAL_CLOCK_RECONCILIATION_2026-12-12.md)
+from `20916190730f016c6edae2d3c7a6f9a6e28ad7b2` to horizontal POINT
+`cce54de6f075a10a18cebbeff63175a84f3ec2fe`. Grant's Mac tests covered the
+clock branch alone. Run fresh 123424 and 123426 through the survey launcher,
+with original KMPs, telescope, matched APT, recipe and zero additional POINT
+delay. Inspect all network decisions and native digests, telescope support,
+three-band table eligibility and same-cycle archive residuals. Preserve
+the 58/72 count until results are reviewed. Combined Unity gates, independent
+review, integration and activation are pending. No telescope repair is included.
+
+## Horizontal POINT development baseline — 2026-12-12
+
+The [POINT baseline](../validation/point_baseline_2026-12-12/README.md) records the
+native network-window change and the corresponding survey launcher. Combining
+the survey and 17 targeted replays gives 58 usable three-band tables for 72
+pointings. Use this snapshot for the remaining 14 cases. Canonical integration
+and production qualification remain separate.
+
 ## BEAM 122 Hz commissioning timing and planned cadence test — 2026-11-30
 
 Grant retained a +16.384 ms telescope lookup on each network's native time for

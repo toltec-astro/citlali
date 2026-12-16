@@ -274,3 +274,140 @@ TEST(PtcEmpiricalMap, WeightedMapUsesCoefficientsWithoutPrecisionOrSourceMaskRei
     EXPECT_NE(PtcEmpiricalCoefficients::family,PtcUniformCoefficients::family);
     EXPECT_EQ(PtcEmpiricalCoefficients::interpretation,"empirical-analysis-coefficient-not-map-precision");
 }
+
+TEST(PtcInverseNoise, WindowSupportRemovesSparseDonorsBeforeLearningAndResetsNextSegment) {
+    const auto policy=PointWindowSupport::per_band_33_percent_v1;
+    auto x=fixture();
+    auto mask=PtcMask::Ones(x.rows(),x.cols()).eval(),free=mask;
+    free.col(7).setZero();
+    free(0,7)=free(1,7)=1;
+    x(0,7)+=1000.;
+    x(1,7)-=1000.;
+    auto absent=mask;absent.col(7).setZero();
+    for (const auto weighting:{PointWeighting::inverse_noise,PointWeighting::equal_control}) {
+        const auto fit=inverse_noise_ptc(x,mask,free,request(1),"physical segment A",weighting,policy);
+        const auto control=inverse_noise_ptc(x,absent,free,request(1),"physical segment A",weighting);
+        ASSERT_TRUE(fit.fit.converged)<<fit.fit.stopping_reason;
+        EXPECT_EQ(fit.detectors[7].window_exclusion,"insufficient-source-free-reference-pairs");
+        EXPECT_EQ(fit.detectors[7].reference_count,2u);
+        EXPECT_FALSE(fit.detectors[7].map_coefficient);
+        EXPECT_TRUE((fit.cleaned.causes.col(7)!=0).all());
+        EXPECT_DOUBLE_EQ((fit.cleaned.values-control.cleaned.values).norm(),0.);
+        for (int d=0; d<7; ++d) EXPECT_EQ(fit.detectors[d].reference_variance,control.detectors[d].reference_variance);
+        const auto later=inverse_noise_ptc(fixture(),mask,mask,request(1),"physical segment B",weighting,policy);
+        EXPECT_TRUE(later.detectors[7].window_exclusion.empty());
+        EXPECT_TRUE(later.detectors[7].map_coefficient);
+    }
+}
+
+namespace {
+const std::vector<int> overlap_channels{90,70,14,105,17,52,44,33};
+auto overlap_case(const PtcMask &mask, std::span<const int> channels,
+                  PtcSolverRequest solver=request(1)) {
+    const auto model=PtcMatrix::Constant(mask.rows(),mask.cols(),3.).eval();
+    const auto residual=FruitResidual::subtract("network:1:segment",fixture(),mask,model,mask);
+    return inverse_noise_fruit(residual,mask,solver,"segment",PointWeighting::inverse_noise,
+                               PointWindowSupport::per_band_33_percent_v1,channels);
+}
+}
+
+TEST(PointOverlap, HubRemovalMatchesExplicitMaskAndResetsNextWindow) {
+    auto mask=PtcMask::Ones(240,8).eval();
+    mask.col(0).setZero(); // compact columns no longer equal full columns
+    mask.bottomRows(120).col(2).setZero();
+    mask.topRows(120).col(4).setZero();
+    mask.topRows(119).col(7).setZero();
+    const auto strict=overlap_case(mask,{});
+    ASSERT_EQ(strict.noise.fit.stopping_reason,"insufficient-pairwise-initialization-overlap");
+    EXPECT_TRUE(strict.overlap_losses.empty());
+    const auto recovered=overlap_case(mask,overlap_channels);
+    ASSERT_EQ(recovered.overlap_losses.size(),1u);
+    const auto loss=recovered.overlap_losses.front();
+    EXPECT_EQ(loss.column,2u);
+    EXPECT_EQ(loss.peers,2u);
+    EXPECT_EQ(loss.zero_overlap,1u);
+    const auto &noise=recovered.noise;
+    ASSERT_TRUE(noise.fit.converged)<<noise.fit.stopping_reason;
+    EXPECT_EQ(noise.detectors[2].eligible_count,120u);
+    EXPECT_EQ(noise.detectors[2].window_exclusion,strict.noise.fit.stopping_reason);
+    EXPECT_EQ(noise.detectors[0].window_exclusion,"no-eligible-input");
+    EXPECT_FALSE(noise.detectors[2].map_coefficient);
+    EXPECT_TRUE((noise.cleaned.causes.col(2)!=0).all());
+    EXPECT_TRUE(recovered.total.col(2).isZero());
+    EXPECT_EQ(recovered.residual->eligible().col(2).count(),120);
+    mask.col(2).setZero();
+    const auto explicit_mask=overlap_case(mask,{});
+    EXPECT_DOUBLE_EQ((recovered.total-explicit_mask.total).norm(),0.);
+    for (int d=0;d<8;++d)
+        EXPECT_EQ(noise.detectors[d].map_coefficient,explicit_mask.noise.detectors[d].map_coefficient);
+    mask.setOnes();
+    const auto later=overlap_case(mask,overlap_channels);
+    EXPECT_TRUE(later.overlap_losses.empty());
+    EXPECT_TRUE(later.noise.detectors[2].map_coefficient);
+}
+
+TEST(PointOverlap, ExactBoundaryAndDeterministicTies) {
+    auto mask=PtcMask::Ones(240,8).eval();
+    mask.bottomRows(120).col(1).setZero();
+    mask.topRows(120).col(2).setZero();
+    // Equal support: channel 14 is lower than 70, despite coming second.
+    auto fit=overlap_case(mask,overlap_channels);
+    ASSERT_EQ(fit.overlap_losses.size(),1u);
+    EXPECT_EQ(fit.overlap_losses[0].column,2u);
+    mask(119,2)=1;
+    fit=overlap_case(mask,overlap_channels);
+    ASSERT_EQ(fit.overlap_losses.size(),1u);
+    EXPECT_EQ(fit.overlap_losses[0].column,1u);
+    EXPECT_EQ(fit.overlap_losses[0].zero_overlap,0u);
+    mask(118,2)=1;
+    EXPECT_TRUE(overlap_case(mask,overlap_channels).overlap_losses.empty());
+}
+
+TEST(PointOverlap, CannotHideBadIdentityOrUnrelatedSolverFailure) {
+    auto mask=PtcMask::Ones(240,8).eval();
+    auto solver=request();
+    solver.iteration_limit=1;
+    const auto failed=overlap_case(mask,overlap_channels,solver);
+    EXPECT_FALSE(failed.noise.fit.converged);
+    EXPECT_TRUE(failed.overlap_losses.empty());
+    mask.bottomRows(120).col(1).setZero();
+    mask.topRows(120).col(2).setZero();
+    auto duplicate=overlap_channels;
+    duplicate[1]=duplicate[2];
+    EXPECT_THROW(overlap_case(mask,duplicate),std::invalid_argument);
+    const auto retry=overlap_case(mask,overlap_channels,solver);
+    EXPECT_EQ(retry.overlap_losses.size(),1u);
+    EXPECT_FALSE(retry.noise.fit.converged);
+    EXPECT_EQ(retry.noise.fit.stopping_reason,"iteration-limit-not-converged");
+    EXPECT_EQ(retry.noise.cleaned.retained,0u);
+}
+
+TEST(PtcInverseNoise, WindowSupportRechecksPeerSupportAndPreservesNumericalFailures) {
+    const auto policy=PointWindowSupport::per_band_33_percent_v1;
+    auto x=fixture();
+    auto mask=PtcMask::Ones(x.rows(),x.cols()).eval(),free=mask;
+    // Detector 7 has two reference pairs, both shared with detector 6.
+    // Detector 6 initially has three pairs. After 7 leaves, it has only one.
+    free.block(0,0,2,6).setZero();free.rightCols(2).setZero();
+    free.block(0,6,3,1).setOnes();free.block(0,7,2,1).setOnes();
+    const auto result=inverse_noise_ptc(x,mask,free,request(1),"segment",PointWeighting::inverse_noise,policy);
+    EXPECT_EQ(result.detectors[7].reference_count,2u);
+    EXPECT_EQ(result.detectors[6].reference_count,1u);
+    EXPECT_FALSE(result.detectors[6].map_coefficient);
+    const auto short_map=fixture(4,8);
+    const auto four=PtcMask::Ones(4,8).eval();
+    EXPECT_THROW(inverse_noise_ptc(short_map,four,four,request(9),"invalid rank",PointWeighting::inverse_noise,policy),std::invalid_argument);
+    const auto short_fit=inverse_noise_ptc(short_map,four,four,request(4),"short physical segment",PointWeighting::inverse_noise,policy);
+    for (const auto &e:short_fit.detectors) {
+        EXPECT_EQ(e.window_exclusion,"insufficient-segment-rows-for-centered-rank");
+        EXPECT_EQ(e.reference_count,4u);
+    }
+    x.setConstant(4.);
+    const auto flat=inverse_noise_ptc(x,mask,mask,request(1),"segment",PointWeighting::inverse_noise,policy);
+    EXPECT_FALSE(flat.fit.converged);
+    for (const auto &e:flat.detectors) {
+        EXPECT_TRUE(e.window_exclusion.empty());EXPECT_EQ(e.reference_reason,"constant-or-nonfinite-reference");
+    }
+    x(0,7)=NAN;
+    EXPECT_THROW(inverse_noise_ptc(x,mask,free,request(1),"segment",PointWeighting::inverse_noise,policy),std::invalid_argument);
+}

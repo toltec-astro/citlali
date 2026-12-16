@@ -189,11 +189,17 @@ def _guard_frame(guard, header=None):
     return guard_frame(guard, FRAME if header is None else header)
 
 
-def _unavailable(cause):
-    from point_expected import METHOD as point_method
+def _expected_policy(native):
+    from point_expected import POINT_SEARCH_RADIUS_ARCSEC
+    horizontal = not is_celestial(native)
+    return dict(masked_support=horizontal, search_radius_arcsec=POINT_SEARCH_RADIUS_ARCSEC if horizontal else 20.)
+
+
+def _unavailable(cause, masked_support):
+    from point_expected import MASKED_METHOD, METHOD as point_method
 
     return dict(
-        method=point_method,
+        method=MASKED_METHOD if masked_support else point_method,
         status="unavailable",
         accepted=False,
         complete=False,
@@ -251,20 +257,29 @@ def _publish(
         record["fits_axis_units"] = "deg"
     if guard["accepted"] and selected is not None:
         record["candidate_summary"] = selected["summary"]
+        if not is_celestial(native_header) and selected["summary"]["boundary_contact"]:
+            record["warning"] = "feedback footprint touches 40 arcsec modeling boundary"
         try:
-            # Preserve the accepted BASE support rules without weakening an
-            # empty, boundary-touching, or unavailable candidate to continue.
-            candidate_guard(
+            # In this horizontal POINT trial, a footprint clipped by the analysis
+            # disk is recorded. All admitted pixels still require actual support.
+            neighbors = candidate_guard(
                 {
                     "CANDIDATE": selected["candidate"],
                     "ADMITTED": selected["selected"],
                     "VALID": selected["valid"],
                 },
                 selected["header"],
+                allow_unsupported_neighbors=not is_celestial(native_header),
+                allow_domain_edge=not is_celestial(native_header),
             )
         except ValueError as exc:
             record["cause"] = "feedback candidate unavailable: " + str(exc)
         else:
+            if neighbors:
+                unit = "pixel" if len(neighbors) == 1 else "pixels"
+                note = f"feedback footprint borders {len(neighbors)} unsupported {unit}"
+                record["warning"] = "; ".join(filter(None, (record.get("warning"), note)))
+                record["unsupported_neighbor_offsets_arcsec"] = neighbors
             header = native_header.copy()
             for key in ("CRPIX1", "CRPIX2"):
                 header[key] = selected["header"][key]
@@ -304,6 +319,13 @@ def initialize(map_path, destination, verbose=False):
     require(not Path(destination).exists(), "feedback destination must be fresh")
     signal, support, coverage, native, header, bundle = _read_map(map_path)
     initial_sha = digest(map_path)
+    # Keep only the three first-pass maps for a paired pixel comparison when requested.
+    import os
+    from shutil import copyfile
+    capture = os.environ.get("POINT_TRIAL_FIRST_MAP_DIR")
+    if capture:
+        copyfile(map_path, Path(capture) / (native["ARRAY"] + ".fits"))
+    masked_support = not is_celestial(native)
     try:
         s, valid, _, stamp_header, half = source_patch(signal, support, coverage, header)
     except ValueError as exc:
@@ -311,7 +333,7 @@ def initialize(map_path, destination, verbose=False):
             map_path,
             destination,
             native,
-            _unavailable(exc),
+            _unavailable(exc, masked_support),
             None,
             verbose=verbose,
             initial_map_sha256=initial_sha,
@@ -336,7 +358,8 @@ def initialize(map_path, destination, verbose=False):
             )
         return patch(models["C0"]["scale"], row, column, half), models["C0"]["psd"]
 
-    guard = measure_expected(s, valid, fixed, None, None, initialize_covariance=covariance)
+    guard = measure_expected(s, valid, fixed, None, None, initialize_covariance=covariance,
+                             **_expected_policy(native))
     context, selected = None, None
     if guard["accepted"]:
         context = FeedbackContext(
@@ -422,7 +445,8 @@ def update(map_path, context, destination, verbose=False):
         scale=context.base_scale,
         noise_valid=context.noise_valid,
     )
-    guard = measure_expected(s, valid, fixed, context.scale, context.psd)
+    guard = measure_expected(s, valid, fixed, context.scale, context.psd,
+                             **_expected_policy(native))
     selected = candidate(s, valid, fixed, guard) if guard["accepted"] else None
     if selected is not None:
         selected["header"] = stamp_header
@@ -468,4 +492,6 @@ def measure_only(map_path, context, additive=None):
         "measurement source crop differs",
     )
     fixed = SimpleNamespace(header=stamp_header, beam=context.beam)
-    return _guard_frame(measure_expected(s, valid, fixed, context.scale, context.psd), native)
+    guard = measure_expected(s, valid, fixed, context.scale, context.psd,
+                             **_expected_policy(native))
+    return _guard_frame(guard, native)

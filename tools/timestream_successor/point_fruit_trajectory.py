@@ -80,7 +80,7 @@ class FixedMeasurements:
         return replacement(signal, support, self.scale, self.noise_valid, self.header, self.beam)
 
 
-def candidate_guard(candidate, header):
+def candidate_guard(candidate, header, *, allow_domain_edge=False, allow_unsupported_neighbors=False):
     from scipy.ndimage import binary_erosion, binary_dilation
     s = candidate['ADMITTED'].astype(bool)
     v = candidate['VALID'].astype(bool)
@@ -90,11 +90,15 @@ def candidate_guard(candidate, header):
     boundary = domain & ~binary_erosion(domain, structure=np.ones((3, 3)))
     require(s.any(), 'empty candidate')
     require(not np.any(s & (~v | ~domain | ~np.isfinite(b))), 'unsupported admitted feedback')
-    require(not np.any(s & boundary), 'candidate boundary contact')
-    require(not np.any(binary_dilation(s, structure=np.ones((3, 3))) & domain & ~v), 'candidate unsupported contact')
+    if not allow_domain_edge:
+        require(not np.any(s & boundary), 'candidate boundary contact')
+    neighbors = binary_dilation(s, structure=np.ones((3, 3))) & domain & ~v
+    if not allow_unsupported_neighbors:
+        require(not neighbors.any(), 'candidate unsupported contact')
     require(np.all(np.isfinite(b[v])) and np.all(b[v & ~s] == 0) and np.all(b[s] > 0),
             'candidate brightness/intentional-zero semantics')
     require(not np.any(v & ~domain) and np.all(np.isnan(b[~v])), 'candidate unavailable semantics')
+    return np.column_stack((x[neighbors], y[neighbors])).tolist()
 
 
 def processing_guard(original, products, receipt):
