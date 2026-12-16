@@ -1,6 +1,48 @@
-# Native POINT final measurement • Phase 1
+# Native POINT saved-map comparisons
 
-## Follow-up • Native table publication
+## Phase 2 • FRUIT source selection on fixed maps
+
+One C++ selector consumes consecutive total maps for a single observation,
+band and frozen health record. It learns the fit covariance and threshold
+scale from M0 and keeps both fixed. Each pass refits the source, removes
+the fitted background and takes the connected pixels at or above three
+times the local noise scale around the centroid within 40 arcsec. Valid
+pixels outside this component contribute zero. Unsupported pixels remain
+unavailable. Record boundary contacts and missing neighbors separately.
+The final measurement still estimates its own noise from the final map.
+
+Build the local targets as described below. The selector reads only the
+input bundles and maps. The comparison reads the original feedback records
+and candidate images independently. Use a new output filename for each run.
+
+```bash
+"$HOME/tolteca/bin/python" -B tests/point_native/compare_feedback.py \
+  "$out/point_saved_feedback" "$HOME/work_toltec/local_data/beammaps_refactor" "$out/feedback.json"
+```
+
+The Mac comparison on 16 December used 40 runs of 17 observations from
+`point_bright_mac` and `point_replay_mac`, covering 120 band histories.
+All 984 decisions agreed. The 977 ready models selected the same 166,669
+pixels among 1,226,681 valid pixels summed over passes. Anchors, validity,
+zero and missing values, 137 boundary contacts and 57 models with unsupported
+neighbors agreed. The seven stops agreed on both pass and reason. Two had
+insufficient core support, two lacked quadrant support, two had no candidate
+at the anchor and one hit the width floor.
+
+The maximum pixel difference divided by fitted peak was 1.27e-8 or less.
+Centroids differed by at most 2.76e-7 arcsec and widths by at most 5.51e-6
+arcsec. Both focused CTest targets, the 204 final measurements, 66 table
+comparisons and 11 controlled cases passed again with this build.
+
+* Selector SHA-256 `2ae560ea8c238514e859c4cce7ee8a9bdf373c20bf787edb9f56c63a7c88ae8b`
+* Comparison SHA-256 `3073b20eba6ea7466a81e4e847d3a97e7b8b582b776f3450027240b9d6f12ef4`
+
+Each next map was already fixed by the reference reduction. The next
+experiment must feed the native model into the next cleaning pass and
+compare the resulting maps, stopping cycle and table. This comparison
+cannot establish convergence or end-to-end performance.
+
+## Phase 1 • Native table publication
 
 The original map-only comparison below remains available. The separate
 `point_saved_table` target uses yaml-cpp 0.8 to read the surveyed recipe,
@@ -30,7 +72,7 @@ integration, TolTECA consumer testing and independent review remain pending.
 
 [ADR 0024](../../doc/adr/0024-native-reduction-boundary.md) • Local comparison, 16 December 2026
 
-## Scope
+## Phase 1 • Original final measurement comparison
 
 Grant authorized local builds and runs for the initial port. This isolated
 module starts at an existing horizontal POINT map. It returns the final
@@ -135,6 +177,6 @@ The architecture keeps this code isolated with one read-only map input.
 The existing production binary has no new dependencies. Broader application
 CTest, config preflight, baseline validation, independent exact-revision
 review, production packaging and downstream qualification remain pending.
-The next comparison should include real rejected maps if available and
-jointly exercise publication metadata and withheld tables before using
-these measurements in a reduction.
+Real feedback stops are now covered above. A separate comparison of real
+withheld final tables remains desirable before using the publisher in a
+reduction.

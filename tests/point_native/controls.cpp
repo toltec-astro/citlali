@@ -1,4 +1,5 @@
 #include "citlali/core/point/final_measurement.h"
+#include "citlali/core/point/feedback.h"
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -20,8 +21,76 @@ Map example() {
         }
     return m;
 }
+void feedback_controls() {
+    Feedback selector;
+    auto m = example();
+    FrameIdentity initial{"obs:123456_0_2", "a1400", "health", std::string(64, 'a'), 0};
+    auto first = selector.select(initial, m);
+    check(first.ready() && first.fit.accepted(), "M0 source");
+    int peak = first.anchor_row * (2 * first.half + 1) + first.anchor_column;
+    check(first.admitted.at(peak) && first.brightness[peak] > 0 && std::isnan(first.brightness[0]),
+          "M0 pixel meanings");
+    auto refuses = [&](FrameIdentity id, const Map &map) {
+        try {
+            selector.select(id, map);
+        } catch (const std::invalid_argument &) {
+            return true;
+        }
+        return false;
+    };
+    check(refuses(initial, m), "duplicate M0");
+    auto next = initial;
+    next.cycle = 1;
+    next.map_sha256 = std::string(64, 'b');
+    auto bad = next;
+    bad.cycle = 2;
+    check(refuses(bad, m), "cycle skip");
+    bad = next;
+    bad.observation = "obs:123457_0_2";
+    check(refuses(bad, m), "observation swap");
+    bad = next;
+    bad.band = "a1100";
+    check(refuses(bad, m), "array swap");
+    bad = next;
+    bad.frozen_health = "changed";
+    check(refuses(bad, m), "health swap");
+    auto altered = m;
+    altered.step_x = -1.;
+    check(refuses(next, altered), "grid swap");
+    altered = m;
+    altered.beam = 9.;
+    check(refuses(next, altered), "beam swap");
+    altered = m;
+    altered.normalization[0] = 0.;
+    check(refuses(next, altered), "bad normalization");
+    // Normalization may change. Even a very different off-source background
+    // must not trigger learning a new M0 or addition of the old candidate.
+    for (int i = 0; i < int(m.signal.size()); ++i) {
+        m.normalization[i] = 1. + i % 8;
+        if (std::hypot(i % m.cols - 55, i / m.cols - 55) > 25)
+            m.signal[i] += 1.e4 * std::sin(i);
+    }
+    auto second = selector.select(next, m);
+    check(second.ready() && first.admitted == second.admitted && first.valid == second.valid &&
+              first.fit.snr == second.fit.snr && first.brightness[peak] == second.brightness[peak],
+          "frozen covariance and replacement source");
+    auto final = measure_final(m);
+    check(!final.accepted(), "independent final covariance");
+    next.cycle++;
+    // Remove the anchor but keep the surrounding source and its fitted core.
+    int center = (55 - 8) * m.cols + 55 - 4;
+    m.support[center] = 0;
+    m.signal[center] = std::numeric_limits<double>::quiet_NaN();
+    auto stop = selector.select(next, m);
+    check(stop.fit.accepted() && stop.stop == "empty_candidate" && !stop.ready() &&
+              stop.brightness.empty(),
+          "missing anchor stops feedback");
+    ++next.cycle;
+    check(refuses(next, m), "terminal feedback decision");
+}
 } // namespace
 int main() {
+    feedback_controls();
     auto m = example();
     auto a = measure_final(m);
     check(a.accepted() && a.fit_pixels == 1257, "full source");

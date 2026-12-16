@@ -9,6 +9,7 @@ find_path(FITS_INCLUDE fitsio.h REQUIRED)
 find_library(FITS_LIB cfitsio REQUIRED)
 set(root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_library(point_measure STATIC
+    ${root}/src/citlali/core/point/feedback.cpp
     ${root}/src/citlali/core/point/pointing_table.cpp
     ${root}/src/citlali/core/point/final_measurement.cpp
     ${root}/src/citlali/core/point/final_noise.cpp)
@@ -27,3 +28,6 @@ target_link_libraries(point_saved_table PRIVATE point_measure ${FITS_LIB} yaml-c
 add_executable(point_table_controls table_controls.cpp)
 target_link_libraries(point_table_controls PRIVATE point_measure)
 add_test(NAME point_table_controls COMMAND point_table_controls)
+add_executable(point_saved_feedback saved_feedback.cpp)
+target_include_directories(point_saved_feedback PRIVATE ${FITS_INCLUDE})
+target_link_libraries(point_saved_feedback PRIVATE point_measure ${FITS_LIB} yaml-cpp::yaml-cpp)

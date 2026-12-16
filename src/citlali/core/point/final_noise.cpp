@@ -60,22 +60,19 @@ struct Fourier {
 };
 } // namespace
 
-std::optional<double> noise(const Map &m, const Gaussian &p, const std::vector<double> &q,
-                            int half) {
-    if (std::min(m.cols, m.rows) <= lag)
+// C0 supplies spatial correlations. BASE needs only the amplitude scale.
+static std::optional<NoiseModel> learn(const Map &m, const Gaussian &p, int half, bool base) {
+    if (!base && std::min(m.cols, m.rows) <= lag)
         return {};
-    double mask = 4. * std::sqrt(8. * std::log(2.)) * std::max(p[3], p[4]);
+    double mask = (base ? 3. : 4.) * std::sqrt(8. * std::log(2.)) * std::max(p[3], p[4]);
     std::vector<double> coverage;
     std::vector<int> background;
     double mean = 0.;
     for (int i = 0; i < int(m.signal.size()); ++i) {
         bool good = m.support[i] && std::isfinite(m.signal[i]) &&
                     std::isfinite(m.normalization[i]) && m.normalization[i] > 0;
-        if (!good) {
-            if (q[i] != 0)
-                return {};
+        if (!good)
             continue;
-        }
         double x = offset(i % m.cols + 1. - m.ref_x, m.step_x);
         double y = offset(i / m.cols + 1. - m.ref_y, m.step_y);
         if (std::hypot(x - p[1], y - p[2]) <= mask)
@@ -119,6 +116,28 @@ std::optional<double> noise(const Map &m, const Gaussian &p, const std::vector<d
         scale[b] = std::sqrt(scale[b] / (counts[b] - 1.));
     }
 
+    NoiseModel model;
+    model.scale.resize(m.signal.size());
+    model.half = half;
+    for (size_t i = 0; i < m.signal.size(); ++i) {
+        double c = m.normalization[i];
+        if (m.support[i] && std::isfinite(m.signal[i]) && std::isfinite(c) && c > 0 &&
+            (!base || c >= edges.front()))
+            model.scale[i] = scale[bin(int(i))];
+    }
+    if (base) {
+        double mean_square = 0.;
+        for (int i : background) {
+            double value = (m.signal[i] - mean) / model.scale[i];
+            mean_square += value * value;
+        }
+        double rms = std::sqrt(mean_square / background.size());
+        if (!(rms > 0 && std::isfinite(rms)))
+            return {};
+        for (auto &s : model.scale)
+            s *= rms;
+        return model;
+    }
     // Both transforms are zero-padded far enough that retained lags have
     // no wraparound. Normalize each lag by its own observed pair count.
     int rows = fast_size(m.rows + lag), cols = fast_size(m.cols + lag);
@@ -133,7 +152,7 @@ std::optional<double> noise(const Map &m, const Gaussian &p, const std::vector<d
     if (!(c0 > 0) || !std::isfinite(c0))
         return {};
     int grid = fast_size(2 * std::max(49, 2 * half + 1) + 2);
-    Fourier psd(grid, grid), weights(grid, grid);
+    Fourier psd(grid, grid);
     auto taper = [](int d) { return .5 * (1. + std::cos(std::acos(-1.) * d / (lag + 1.))); };
     for (int y = -lag; y <= lag; ++y)
         for (int x = -lag; x <= lag; ++x) {
@@ -142,18 +161,45 @@ std::optional<double> noise(const Map &m, const Gaussian &p, const std::vector<d
                 psd.at(y, x) = z.at(y, x) * taper(x) * taper(y) / (n * c0);
         }
     psd.transform(FFTW_FORWARD);
+
+    model.grid = grid;
+    model.power.resize(size_t(grid) * grid);
+    for (size_t i = 0; i < model.power.size(); ++i)
+        model.power[i] = std::max(0., psd.data.get()[i][0]);
+    for (auto &s : model.scale)
+        s *= std::sqrt(c0);
+    return model;
+}
+
+std::optional<double> noise(const Map &m, const Gaussian &p, const std::vector<double> &q, int half,
+                            SelectionNoise &models, bool feedback) {
+    if (!models.c0) {
+        models.c0 = learn(m, p, half, false);
+        if (!models.c0)
+            return {};
+        if (feedback) {
+            models.base = learn(m, p, half, true);
+            if (!models.base)
+                return {};
+        }
+    }
+    const auto &c0 = *models.c0;
+    if (c0.half != half || c0.scale.size() != q.size())
+        throw std::logic_error("C0 shape mismatch");
+    int grid = c0.grid;
+    Fourier weights(grid, grid);
     int cx = int(std::nearbyint(m.ref_x)) - 1, cy = int(std::nearbyint(m.ref_y)) - 1;
     for (int i = 0; i < int(q.size()); ++i)
         if (q[i] != 0) {
-            double s = scale[bin(i)];
+            double s = c0.scale[i];
             if (!(s > 0))
                 return {};
-            weights.at(i / m.cols - cy + half, i % m.cols - cx + half) = q[i] * s * std::sqrt(c0);
+            weights.at(i / m.cols - cy + half, i % m.cols - cx + half) = q[i] * s;
         }
     weights.transform(FFTW_FORWARD);
     double mass = 0., weighted = 0.;
     for (size_t i = 0; i < size_t(grid) * grid; ++i) {
-        double positive = std::max(0., psd.data.get()[i][0]);
+        double positive = c0.power[i];
         mass += positive;
         weighted += positive * weights.power(i);
     }

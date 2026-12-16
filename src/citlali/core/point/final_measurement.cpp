@@ -261,6 +261,11 @@ void count_coverage(const Map &m, const std::vector<Pixel> &pixels, const V &p, 
 } // namespace
 
 Measurement measure_final(const Map &m) {
+    detail::SelectionNoise fresh;
+    return detail::measure(m, fresh, false);
+}
+
+Measurement detail::measure(const Map &m, SelectionNoise &models, bool feedback) {
     Measurement out;
     auto reject = [&](std::string reason, FitStatus status = FitStatus::failed) {
         out.status = status;
@@ -341,9 +346,12 @@ Measurement measure_final(const Map &m) {
     std::vector<double> weights(m.signal.size());
     for (int i = 0; i < q.size(); ++i)
         weights[pixels[i].index] = q[i];
-    out.sigma_amplitude = detail::noise(m, *out.fitted, weights, half);
+    out.sigma_amplitude = detail::noise(m, *out.fitted, weights, half, models, feedback);
     if (!out.sigma_amplitude)
         return reject("unavailable_covariance", FitStatus::unavailable);
+    for (auto &z : pixels)
+        if (!(models.c0->scale[z.index] > 0 && std::isfinite(models.c0->scale[z.index])))
+            return reject("unavailable_covariance", FitStatus::unavailable);
     out.snr = p[0] / *out.sigma_amplitude;
     if (!std::isfinite(*out.snr))
         throw std::runtime_error("nonfinite S/N");
