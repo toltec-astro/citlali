@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <locale>
 #include <map>
 #include <netcdf.h>
 #include <regex>
@@ -507,6 +508,16 @@ json::value json_tree(const YAML::Node &v) {
       std::string("-0123456789tf").find(text.front()) != std::string::npos) {
     boost::system::error_code ec;
     auto parsed = json::parse(text, ec);
+    // The fast JSON parser can round the final bit of a YAML double.
+    // Preserve detector health values exactly in the publication summary.
+    if (!ec && parsed.is_double()) {
+      std::istringstream input(text);
+      input.imbue(std::locale::classic());
+      double value{};
+      need((input >> value) && input.eof() && std::isfinite(value),
+           "invalid numeric diagnostic");
+      return json::value(value);
+    }
     if (!ec && (parsed.is_bool() || parsed.is_number()))
       return parsed;
   }
@@ -528,7 +539,7 @@ void summaries(const Setup &s, const path &work) {
   std::set<int> seen;
   std::set<std::string> detectors;
   array exceptions, networks;
-  object counts;
+  object counts, drop_counts;
   for (auto name : bands)
     counts[name] = object{{"retained", 0},
                           {"prior_unavailable", 0},
@@ -557,22 +568,38 @@ void summaries(const Setup &s, const path &work) {
       item["network"] = nw;
       exceptions.emplace_back(std::move(item));
     }
-    auto drops = load(work / "upstream/products" /
-                      ("network" + std::to_string(nw)) / "detector-drops.yaml");
+    auto drop_path = work / "upstream/products" /
+                     ("network" + std::to_string(nw)) / "detector-drops.yaml";
+    auto drops = load(drop_path);
     need(drops["network"].as<int>() == nw &&
              drops["observation"].as<int>() == s.obs &&
+             drops["array"].as<int>() == index &&
+             drops["schema"].Scalar() == "citlali-detector-drops-network-v1" &&
+             drops["policy"].Scalar() ==
+                 "repeated-level-shifts-unassessable-remainder-v1" &&
              drops["evaluation_state"].Scalar() == "complete",
          "unverified drop accounting");
     object report{{"network", nw},
+                  {"source", binding(drop_path)},
                   {"array", name},
                   {"detectors", json_tree(drops["detectors"])},
                   {"evaluation_state", "complete"},
                   {"application_state", drops["application_state"].Scalar()}};
+    for (auto key : {"schema", "policy", "observation", "initial_attempt",
+                     "final_attempt", "jump_evidence_sha256"})
+      report[key] = json_tree(drops[key]);
+    if (!drop_counts.contains(name))
+      drop_counts[name] = object{};
+    auto &subtotal = drop_counts.at(name).as_object();
     for (auto key : {"input_detectors", "previously_unavailable",
                      "evaluated_detectors", "selected_for_exclusion",
                      "newly_dropped", "retained_after_decision"}) {
       int value = drops[key].as<int>();
       report[key] = value;
+      need(value >= 0, "negative exclusion count");
+      if (!subtotal.contains(key))
+        subtotal[key] = 0;
+      subtotal.at(key).as_int64() += value;
       if (!totals.contains(key))
         totals[key] = 0;
       totals.at(key).as_int64() += value;
@@ -589,6 +616,7 @@ void summaries(const Setup &s, const path &work) {
         {"policy", "repeated-level-shifts-unassessable-remainder-v1"},
         {"evaluation_state", "complete"},
         {"networks", std::move(networks)},
+        {"arrays", drop_counts},
         {"totals", totals},
         {"final_map_contributors", nullptr},
         {"final_map_contributors_status", "not_measured_by_RTC_diagnostic"}});
@@ -632,6 +660,14 @@ object fit_guard(const point::Measurement &fit) {
   if (fit.fitted)
     diag["parameters"] = json::value_from(*fit.fitted);
   guard["diagnostic"] = diag;
+  guard["message"] =
+      fit.accepted() ? "Expected POINT source accepted." : fit.reason;
+  guard["support_check"] =
+      object{{"supported_pixels", fit.fit_pixels},
+             {"quadrant_pixels", json::value_from(fit.nominal)},
+             {"quadrant_supported", json::value_from(fit.quadrants)},
+             {"core_supported", fit.core}};
+  guard["amplitude_sensitivity"] = object{{"rank", fit.rank}};
   return guard;
 }
 
