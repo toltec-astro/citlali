@@ -763,6 +763,80 @@ object publish(const Setup &s, const path &work,
   return decision;
 }
 
+// Only the selected successor policy crosses into the compatibility reader.
+// Legacy JINC, masks and iteration controls are inactive for this route.
+std::string effective_config(const YAML::Node &config, const Setup &s) {
+  auto effective = YAML::Load(R"yaml(
+runtime: {reduction_type: pointing, verbose: false, interp_over_gaps: true}
+timestream:
+  enabled: true
+  type: xs
+  polarimetry: {enabled: false}
+  fruit_loops: {enabled: false}
+  chunking: {chunk_mode: duration, value: 10, force_chunking: true}
+  raw_time_chunk: {IIR_filter: {enabled: false}, filter: {enabled: true, n_terms: 32}}
+  processed_time_chunk:
+    clean:
+      enabled: true
+      grouping: [nw]
+      mask_radius_arcsec: 0.0
+      tau: 0.0
+      standard_pca: {enabled: true, stddev_limit: 0.0}
+mapmaking: {enabled: true, method: containing-pixel, pixel_axes: altaz, cunit: mJy/beam}
+noise_maps: {enabled: false}
+coadd: {enabled: false}
+successor_effective:
+  schema: citlali-point-v2-effective-semantics-v1
+  optical_eligibility: observation-local preclean CAL decision, frozen before all cleaner passes; no APT mutation or response-gain rescaling
+  cleaning_weight: 1 / source-protected empirical reference residual variance
+  map_weight: 1 / max(reference residual variance, remaining cleaned residual variance)
+  variance_units: (mJy/nominal-beam)^2
+  coefficient_units: (mJy/nominal-beam)^-2
+  normalization: sum of empirical analysis coefficients; not map precision or significance
+  missing_estimate: unavailable; no unity coefficient or arbitrary high-weight cap
+  feedback_owner: configured successor cycle; legacy timestream.fruit_loops disabled in upstream compatibility adapter
+  feedback_budget: fixed number of fresh immutable-CAL feedback applications after the weighted forward map; not convergence
+  source_selection: existing POINT-EXPECTED and BASE, conditional on initial-map selection covariance; not full adaptive or endpoint uncertainty
+  limitations:
+  - Empirical residual variance is not an independently calibrated detector or map covariance.
+  - The response threshold is an owner-selected policy, not a calibrated observation-wide false-rejection rate.
+  - Corrected-frame feedback and weighting require owner-run all-array validation; no production qualification is inferred.
+)yaml");
+  std::set<std::string> interfaces;
+  for (auto row : config["interface_sync_offset"]) {
+    need(row.IsMap() && row.size() == 1, "invalid timing offset");
+    auto item = *row.begin();
+    auto name = item.first.Scalar();
+    need(interfaces.insert(name).second && item.second.as<double>() == 0.,
+         "duplicate or nonzero interface offset");
+  }
+  for (auto &[nw, file] : s.raw)
+    need(interfaces.contains("toltec" + std::to_string(nw)),
+         "missing interface timing offset");
+  auto spec = config["successor"];
+  need(!spec["weight_comparison"].as<bool>(false) &&
+           config["kids"]["fitter"]["modelspec"].Scalar() == "gainlintrend",
+       "unsupported solver or weight control");
+  for (auto key : {"inputs", "kids", "interface_sync_offset", "successor"})
+    effective[key] = YAML::Clone(config[key]);
+  effective["inputs"][0]["meta"]["name"].SetTag("tag:yaml.org,2002:str");
+  effective["kids"]["solver"] =
+      YAML::Load("{parallel_policy: seq, extra_output: false}");
+  effective["kids"]["solver"]["fitreportdir"] = s.reports.string();
+  effective["runtime"]["n_threads"] = s.workers;
+  effective["runtime"]["output_dir"] = s.output.string();
+  for (auto key : {"pixel_size_arcsec", "coverage_cut"})
+    effective["mapmaking"][key] = spec["map"][key];
+  for (auto name : bands) {
+    int rank = spec["cleaning"]["ranks"][name].as<int>();
+    need(rank > 0, "invalid network rank");
+    effective["timestream"]["processed_time_chunk"]["clean"]["standard_pca"]
+             ["n_eig_to_cut"][name]
+                 .push_back(rank);
+  }
+  return YAML::Dump(effective) + "\n";
+}
+
 void configure(const Setup &s) {
   // Select the survey recipe once, before the first worker starts.
   // The existing native consumers read these settings during initialization.
@@ -834,7 +908,8 @@ int run(const fs::path &config, const fs::path &profiles) {
        "cannot reserve workspace");
   std::cout << "Native POINT " << s.obs << " workers=" << s.workers
             << " output=" << dest << std::endl;
-  auto cfg = prepare(s, fs::canonical(profiles), work / "inputs", contents);
+  auto cfg = prepare(s, fs::canonical(profiles), work / "inputs",
+                     effective_config(documents.front(), s));
   array stages;
   auto result = reduce(s, work, cfg, stages);
   need(sha256_file(source) == utils::sha256(contents) &&
