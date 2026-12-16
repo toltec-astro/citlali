@@ -1,6 +1,7 @@
 #include "rtc_binary_output.h"
 #include "oof_development_scope.h"
 #include "configured_point_scope.h"
+#include "point_rtc_options.h"
 #include "native_rtc_output_layout.h"
 #include "native_rtc_run_report.h"
 #include "point_observation_pass.h"
@@ -166,7 +167,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
     citlali::cli::detail::PointCalNetwork *point_cal=nullptr,
     citlali::pipeline::RtcWorkerTeam *worker_team=nullptr,
     citlali::cli::detail::RtcWindowSupportPass *support_pass=nullptr,
-    const citlali::cli::NativeRtcOutputLayout::NetworkPaths *stable_output=nullptr) {
+    const citlali::cli::NativeRtcOutputLayout::NetworkPaths *stable_output=nullptr,
+    citlali::cli::detail::PointRtcOptions options={}) {
   using citlali::cli::RtcInvocation;using citlali::cli::DevelopmentTerminal;
   const bool development = invocation == RtcInvocation::development_default;
   std::array<std::string,4> arguments{"citlali",input_path.string(),output_path.string(),
@@ -762,14 +764,10 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       peer_authority+=":window-support:"+citlali::utils::sha256(exclusions);
     }
     auto peer=RtcEventPeerPopulation::admit(spikes,peer_authority,std::move(peers));
-    // Opt-in benchmark only on the in-memory configured POINT CAL route.
-    // Standalone diagnostic publishers and SCIENCE always retain full evidence.
-    const char *transient_trial = point_cal && support_pass &&
-        citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan) ?
-        std::getenv("CITLALI_POINT_TRANSIENT_TRIAL") : nullptr;
-    const std::string_view treatment = transient_trial ? transient_trial : "full";
-    require(treatment=="full" || treatment=="no-yaml" || treatment=="compact",
-            "Unknown POINT transient trial");
+    const bool ordinary_point = point_cal && support_pass &&
+        citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan);
+    const bool transient_trial = ordinary_point && options.trace;
+    const std::string_view treatment = ordinary_point ? options.transient : "full";
     const bool format_reports = treatment=="full";
     RtcPeerExecution peer_execution{worker_team};
     peer_execution.collect_correlations = treatment!="compact";
@@ -1332,8 +1330,7 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         receipt["window_support_sha256"]=support_sha;
         if(point_cal)
           point_cal->learning["window_support_sha256"]=support_sha;
-        if(point_cal && citlali::cli::detail::configured_point_scope(cfg,obs,sub,scan) &&
-           std::getenv("CITLALI_POINT_STABLE_SCREEN")) {
+        if(ordinary_point && options.trace) {
           // The generation embeds the output directory via the effective
           // configuration. Compare the actual assignments without changing
           // either live parent or the publication receipts.
@@ -1786,10 +1783,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
   const bool oof=citlali::cli::detail::oof_scope(request,request["observation"].as<int>(),request["subobservation"].as<int>(),request["scan"].as<int>());
   require(!citlali::cli::detail::oof_request(request) || oof,"OOF observation identity outside bounded scan-1 scope");
   const bool science=citlali::cli::detail::configured_science_request(request);
-  // Benchmark switch. No change to ordinary launches or SCIENCE.
-  const auto *benchmark=point_cal && configured && !science ? std::getenv("CITLALI_POINT_STABLE_SCREEN") : nullptr;
-  const bool reuse=benchmark && std::string_view(benchmark)=="continue-v1";
-  require(!benchmark || reuse || std::string_view(benchmark)=="repeat-v1","Unknown POINT stable screen trial");
+  citlali::cli::detail::PointRtcOptions point_options;
   citlali::cli::detail::require_bracket_cal_route(request,terminal==citlali::cli::DevelopmentTerminal::cal);
   require(workers>=1 && workers<=(science?32u:12u),"successor.network_worker_budget_outside_profile");
   require(request["schema"].as<std::string>()=="citlali-observation-networks-v1" &&
@@ -1830,6 +1824,10 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
             !profile["products"]["retain_intermediates"].as<bool>() &&
             !profile["weight_comparison"].as<bool>(false) && effective["runtime"]["n_threads"].as<unsigned>()==workers,
             "POINT memory handoff requires ordinary weighted CAL without retained intermediates");
+    if (!science)
+      point_options=citlali::cli::detail::point_rtc_options(
+          configured && bool(configs.front()["window_support"]),effective["runtime"]["verbose"].as<bool>(false),
+          std::getenv("CITLALI_POINT_STABLE_SCREEN"),std::getenv("CITLALI_POINT_TRANSIENT_TRIAL"));
   }
   if(terminal==citlali::cli::DevelopmentTerminal::ptc)
     ptc_config.emplace(YAML::LoadFile(checked_file(configs.front()["effective_config"]).string()),ptc);
@@ -1979,11 +1977,11 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
         const auto provisional=output_layout.network(i).root/name;
         citlali::cli::NativeRtcOutputLayout screening(provisional,{},true,false,terminal);
         citlali::cli::detail::PointCalNetwork scratch;
-        const auto *target=reuse ? &output_layout.network(i) : nullptr;
+        const auto *target=point_options.reuse ? &output_layout.network(i) : nullptr;
         scratch.root=target ? target->root : provisional;
         scratch.input_path=inputs[i];scratch.input_sha=input_digests[i];
         codes[i]=execute_successor_network(inputs[i],provisional,citlali::cli::RtcInvocation::development_default,
-            {},terminal,ptc,&common,&screening.network(0),nullptr,input_digests[i],&configs[i],&scratch,team,&*support,target);
+            {},terminal,ptc,&common,&screening.network(0),nullptr,input_digests[i],&configs[i],&scratch,team,&*support,target,point_options);
         if(target && support->final_run) {
           // One physical execution, one trace. Keep unavailable CAL and
           // failures terminal as well. Never retry a downstream failure.
@@ -2002,7 +2000,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     codes[i]=execute_successor_network(inputs[i],output_layout.network(i).root,
         citlali::cli::RtcInvocation::development_default,{},terminal,ptc,&common,
         &output_layout.network(i),ptc_config?&ptc_setups[i]:nullptr,input_digests[i],&configs[i],
-        point_cal?&point_cal->producer_networks().at(ids[i]):nullptr,team,support?&*support:nullptr);
+        point_cal?&point_cal->producer_networks().at(ids[i]):nullptr,team,support?&*support:nullptr,nullptr,point_options);
     seconds[i]=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
   };
   citlali::utils::ParallelWorkReport work_report;

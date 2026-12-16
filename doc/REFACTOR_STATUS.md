@@ -1,3 +1,10 @@
+## POINT development default and map performance probe — 2026-12-16
+
+Grant selected the combined RTC optimizations after the six paired comparisons
+on Unity matched. See [scope and evidence](../tools/point_survey/map_benchmark.md).
+Requalification of the new defaults and the separate opt-in map benchmark
+are pending owner execution. No change to integration or production status.
+
 ## Combined horizontal POINT candidate for 131228 — 2026-12-14
 
 Grant requested this Tier 2 POINT module increment on clean

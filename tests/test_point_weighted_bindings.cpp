@@ -4,11 +4,38 @@
 #include "../src/citlali/cli/point_partial_window.h"
 #include "../src/citlali/cli/point_observation_pass.h"
 #include "../src/citlali/cli/point_cal_handoff.h"
+#include "../src/citlali/cli/point_rtc_options.h"
 #include <citlali/core/pipeline/rtc_point_reentry.h>
 #include "../src/citlali/cli/map_file_ledger.h"
 #include <chrono>
 #include <cstdlib>
 #include <gtest/gtest.h>
+
+TEST(PointRtcOptions, OrdinaryAndDiagnosticDefaults) {
+    using citlali::cli::detail::point_rtc_options;
+    const auto normal=point_rtc_options(true,false,nullptr,nullptr);
+    EXPECT_TRUE(normal.reuse);
+    EXPECT_EQ(normal.transient,"compact");
+    EXPECT_FALSE(normal.trace);
+    const auto verbose=point_rtc_options(true,true,nullptr,nullptr);
+    EXPECT_FALSE(verbose.reuse);
+    EXPECT_EQ(verbose.transient,"full");
+    const auto other=point_rtc_options(false,false,"continue-v1","compact");
+    EXPECT_FALSE(other.reuse);
+    EXPECT_EQ(other.transient,"full");
+    EXPECT_FALSE(other.trace);
+}
+
+TEST(PointRtcOptions, ExplicitControlsAndInvalidOptions) {
+    using citlali::cli::detail::point_rtc_options;
+    const auto old=point_rtc_options(true,false,"repeat-v1","full");
+    EXPECT_FALSE(old.reuse);
+    EXPECT_TRUE(old.trace);
+    EXPECT_EQ(old.transient,"full");
+    EXPECT_EQ(point_rtc_options(true,false,nullptr,"no-yaml").transient,"no-yaml");
+    EXPECT_THROW(point_rtc_options(true,false,"bad",nullptr),std::invalid_argument);
+    EXPECT_THROW(point_rtc_options(true,false,nullptr,"bad"),std::invalid_argument);
+}
 
 namespace {
 namespace reentry = citlali::pipeline::point_reentry;

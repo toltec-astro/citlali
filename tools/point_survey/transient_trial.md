@@ -34,7 +34,8 @@ qualify a production baseline or reproduce the V2 campaign.
 ## Trial selection
 
 Only configured POINT with the in-memory CAL handoff and support screening
-accepts CITLALI_POINT_TRANSIENT_TRIAL. Omitted or full computes correlations
+accepts CITLALI_POINT_TRANSIENT_TRIAL. As of 16 December ordinary runs default
+to compact and verbose runs to full. Explicit full computes correlations
 and formats unpublished reports. no-yaml omits report formatting. compact
 also omits strongest-peer correlations and marks that evidence unmeasured.
 The diagnostic API defaults to full. Timings and candidate counts are only

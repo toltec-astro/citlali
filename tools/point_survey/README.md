@@ -32,11 +32,18 @@ with the frozen survey packet for the input tests. These exercise source
 selection and four telescope copies without running the maps. Full end-to-end
 checks on the protected and shortened acquisitions remain separate.
 
-## POINT stable screening experiment
+## POINT development baseline, 16 December 2026
+
+Ordinary weighted POINT with in-memory CAL and window support now continues
+the final stable screen and uses compact transient processing. Verbose runs
+default to repeated screening and full evidence. The earlier experiments
+below describe explicit overrides. See [benchmark scope](map_benchmark.md).
+
+## Historical POINT stable screening experiment
 
 This is a Tier 2 performance candidate against survey source
 `f97bb43bfa499e135d28b56577922219cfb6fcb9`. Grant executes the checks and
-reductions. Ordinary runs keep the original path. After calling
+reductions. To reproduce the earlier comparison, after calling
 `point_recipe.environment`, set `CITLALI_POINT_STABLE_SCREEN` to
 `repeat-v1` for the control or `continue-v1` to reuse the stable network
 pass. Use the same binary and launcher with three workers, separate fresh
