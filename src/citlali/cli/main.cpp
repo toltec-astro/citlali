@@ -1,4 +1,5 @@
 #include <citlali_config/config.h>
+#include "point_native.h"
 #include <citlali_config/gitversion.h>
 #include <citlali_config/default_config.h>
 #include <tula/logging.h>
@@ -61,6 +62,11 @@ int main(int argc, char *argv[]) {
     return citlali::cli::run_with_exception_reporting([&]() {
         tula::logging::init();
         citlali::provenance::require_runtime_deployment_matches_build();
+        if (argc >= 2 && std::string(argv[1]) == "--point") {
+            if (argc != 4)
+                throw std::invalid_argument("usage: citlali --point CONFIG RTC_PROFILE_DIRECTORY");
+            return citlali::cli::native_point::run(argv[2], argv[3]);
+        }
         auto rc = citlali::cli::parse_args(argc, argv);
         SPDLOG_INFO("rc {}", rc.pformat());
         return citlali::cli::run_configured_process(

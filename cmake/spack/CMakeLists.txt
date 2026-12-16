@@ -225,6 +225,7 @@ endif()
 option(CITLALI_BUILD_CLI "Build the Citlali reduction CLI" ON)
 if(CITLALI_BUILD_CLI)
     add_executable(citlali_cli)
+    include("${CITLALI_SOURCE_ROOT}/cmake/citlali_native_point.cmake")
     target_sources(
         citlali_cli
         PRIVATE

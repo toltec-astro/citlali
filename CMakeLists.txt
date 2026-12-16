@@ -105,6 +105,7 @@ if (CITLALI_BUILD_CLI)
     set(dep_libs ${dep_libs} tula::Clipp)
 
     add_executable(citlali_cli)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/citlali_native_point.cmake")
     target_sources(citlali_cli
         PRIVATE
             "src/citlali/cli/canonical_apt_contract_protocol_v1.cpp"

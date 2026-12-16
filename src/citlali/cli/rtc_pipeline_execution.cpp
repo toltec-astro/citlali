@@ -1,6 +1,7 @@
 #include "rtc_binary_output.h"
 #include "oof_development_scope.h"
 #include "configured_point_scope.h"
+#include "point_native.h"
 #include "point_rtc_options.h"
 #include "native_rtc_output_layout.h"
 #include "native_rtc_run_report.h"
@@ -2173,6 +2174,36 @@ int citlali::cli::run_successor_rtc(const fs::path &input,const fs::path &output
 }
 
 namespace citlali::cli {
+point::LoopResult native_point::execute(const fs::path &work, unsigned workers,
+                                       const std::string &observation_sha, const Reduce &reduce) {
+    PreparedPointCal cal(true);
+    detail::MapFileLedger originals;
+    const auto input = work / "inputs/observation.json";
+    const auto request = originals.read_yaml(input, observation_sha).second;
+    require(execute_successor_observation(request, work / "upstream/products",
+            DevelopmentTerminal::cal, {}, workers, &cal) == 0, "POINT calibration failed");
+    originals.verify();
+    int next = 0;
+    auto result = reduce([&](int index, const fs::path &file, const fs::path &output,
+                             const std::string &digest) {
+        require(index == next, "POINT health or cycle out of order");
+        require(execute_weighted_point(file, output, workers, &cal, index, digest) == 0,
+                "POINT health or map failed");
+        ++next;
+    });
+    require(next == result.last + 2, "POINT final cycle mismatch");
+    originals.verify();
+    cal.verify_at_publication(true);
+    YAML::Node seal;
+    seal["schema"] = "citlali-point-final-originals-v1";
+    seal["observation_request_sha256"] = observation_sha;
+    seal["health_request_sha256"] = cal.first_request_sha();
+    seal["last_cycle_index"] = result.last;
+    std::string sha;
+    write_yaml(work / "final-originals.yaml", seal, &sha);
+    return result;
+}
+
 int run_point_observation_session(const fs::path &first_request,const fs::path &first_output,
                                   unsigned workers,const std::string &initial_sha,bool start_at_cal) {
     const auto work=first_output.parent_path().parent_path();
