@@ -1,3 +1,10 @@
+## Native reduction boundary — 2026-12-16
+
+Grant selected [ADR 0024](adr/0024-native-reduction-boundary.md). Phase 1
+compares a native final POINT measurement with the configured reference on
+identical saved maps. No production route, feedback policy, timing or cuts
+change here. Integration and broader validation remain pending.
+
 ## Incremental development builds — 2026-12-01
 
 Grant selected the incremental builder as the development baseline across modes.

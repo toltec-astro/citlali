@@ -160,6 +160,12 @@ package index, but contract work does not silently edit the application tree.
 
 ## Architectural Rules
 
+- Keep Citlali reductions self-contained in C++ from resolved inputs to
+  required products. Python may prepare declared inputs, launch Citlali and
+  independently assess outputs. Keep scientific decisions inside the native
+  stages. Existing mixed routes are migration references. See
+  [ADR 0024](doc/adr/0024-native-reduction-boundary.md).
+
 - YAML is accepted at the application boundary, not throughout core logic.
 - Requested config, effective plans, and realized observation state are
   distinct objects.

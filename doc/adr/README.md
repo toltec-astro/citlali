@@ -36,6 +36,7 @@ duplicate changing implementation inventories or validation snapshots.
 | [0021](0021-ast-scan-motion-velocity-and-validity.md) | Accepted numerical authority; family/membership clauses superseded in part by 0023 | Define AST scan-motion velocity, validity, and maximum-speed diagnostics |
 | [0022](0022-occurrence-level-rtc-upper-speed-admission.md) | Accepted; census evidence partial and production implementation pending | Apply upper-speed admission to network occurrences rather than selecting a whole-scan mode from a sparse maximum |
 | [0023](0023-ast-route-family-motion-membership.md) | Accepted bounded authority; divergent conformance review passed | Extend AST scan-motion membership to the approved Pointing, OOF, Science, and Beammap route families |
+| [0024](0024-native-reduction-boundary.md) | Owner direction, 2026-12-16 | Keep the entire Citlali reduction in C++ from declared inputs to published products |
 
 Numbers are never reused. A materially different decision adds a new ADR and
 marks the old record superseded; do not rewrite the historical rationale.

@@ -1,5 +1,13 @@
 # Citlali Architecture
 
+## Reduction boundary across modes
+
+The [native reduction rule](adr/0024-native-reduction-boundary.md) governs new
+work. Starting with the rendered configuration and its declared inputs, a
+standalone C++ invocation owns all science decisions, iteration control and
+required outputs. The mixed routes described below remain the working
+reference while native replacements are qualified.
+
 ## Configured two-observation SCIENCE M0
 
 The configured SCIENCE entry accepts the ordered 152390 and 152392 bracket
