@@ -29,7 +29,7 @@ bool Beammap::update_beammap_convergence_state(
         const auto convergence_profile_scope =
             citlali::pipeline::profile_stage(stage_profile,
                 "beammap.convergence", logger,
-                "iter=" + std::to_string(current_iter) +
+                "completed_iter=" + std::to_string(current_iter - 1) +
                     " radius_arcsec=" +
                     std::to_string(
                         iteration_config.convergence_radius_arcsec));
@@ -64,8 +64,10 @@ bool Beammap::update_beammap_convergence_state(
         }
 
         logger->info(
-            "{} maps converged on iter {} (finite_metrics={} invalid_metrics={} max_delta={})",
-            (converged.array() == true).count(), current_iter,
+            "{} maps cumulatively frozen after completed iter {} versus previous {} "
+            "(legacy_converge_iter={} finite_metrics={} invalid_metrics={} max_delta={})",
+            (converged.array() == true).count(), current_iter - 1, current_iter - 2,
+            current_iter,
             n_delta_finite, n_delta_invalid, max_delta);
 
         // stop if all maps converged
@@ -84,7 +86,14 @@ bool Beammap::advance_beammap_iteration_state(
     citlali::pipeline::StageProfileCollector &stage_profile) {
     bool keep_going = true;
 
-    // increment loop iteration
+    // Observe the terminal pair before incrementing the counter or updating
+    // previous-fit state. This never changes convergence/freezing decisions.
+    if (current_iter + 1 >= static_cast<Eigen::Index>(
+            citlali::pipeline::beammap_config(*this).iteration.max_iterations)) {
+        write_beammap_terminal_convergence_diagnostic();
+    }
+
+    // increment loop iteration (legacy decision order intentionally retained)
     current_iter++;
 
     if (current_iter <

@@ -194,9 +194,8 @@ void Kernel::create_symmetric_gaussian_kernel(TCData<TCDataKind::RTC, Eigen::Mat
         // calc tangent plane pointing for a unit source kernel.  Detector
         // beammaps use fitted map-frame source centers when available; iter 0
         // and non-detector maps keep the source at the map center.
-        auto [lat, lon] = engine_utils::calc_det_pointing(
-            in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
-            pixel_axes, in.pointing_offsets_arcsec.data, map_grouping);
+        auto [lat, lon] = engine_utils::detector_sample_pointing(
+            in, apt, i, pixel_axes, map_grouping);
 
         // distance to source to truncate it
         auto dist = ((lat.array() - source_lat_rad).pow(2) +
@@ -252,9 +251,8 @@ void Kernel::create_gaussian_kernel(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in
         // calc tangent plane pointing for a unit source kernel.  Detector
         // beammaps use fitted map-frame source centers when available; iter 0
         // and non-detector maps keep the source at the map center.
-        auto [lat, lon] = engine_utils::calc_det_pointing(
-            in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
-            pixel_axes, in.pointing_offsets_arcsec.data, map_grouping);
+        auto [lat, lon] = engine_utils::detector_sample_pointing(
+            in, apt, i, pixel_axes, map_grouping);
 
         // distance to source to truncate it
         auto dist = ((lat.array() - source_lat_rad).pow(2) +
@@ -323,9 +321,8 @@ void Kernel::create_airy_kernel(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, st
         // calc tangent plane pointing for a unit source kernel.  Detector
         // beammaps use fitted map-frame source centers when available; iter 0
         // and non-detector maps keep the source at the map center.
-        auto [lat, lon] = engine_utils::calc_det_pointing(
-            in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
-            pixel_axes, in.pointing_offsets_arcsec.data, map_grouping);
+        auto [lat, lon] = engine_utils::detector_sample_pointing(
+            in, apt, i, pixel_axes, map_grouping);
 
         // distance to source to truncate it
         auto dist = ((lat.array() - source_lat_rad).pow(2) +
@@ -387,9 +384,8 @@ void Kernel::create_kernel_from_fits(TCData<TCDataKind::RTC, Eigen::MatrixXd> &i
         // calc tangent plane pointing for a unit source kernel.  Detector
         // beammaps use fitted map-frame source centers when available; iter 0
         // and non-detector maps keep the source at the map center.
-        auto [lat, lon] = engine_utils::calc_det_pointing(
-            in.tel_data.data, apt["x_t"](i), apt["y_t"](i),
-            pixel_axes, in.pointing_offsets_arcsec.data, map_grouping);
+        auto [lat, lon] = engine_utils::detector_sample_pointing(
+            in, apt, i, pixel_axes, map_grouping);
 
         if (images.size() > 1) {
             map_index = source_map_index;
@@ -402,6 +398,7 @@ void Kernel::create_kernel_from_fits(TCData<TCDataKind::RTC, Eigen::MatrixXd> &i
         Eigen::VectorXd icols = (lon.array() - source_lon_rad)/pixel_size_rad + col_center;
 
         for (Eigen::Index j = 0; j<n_pts; ++j) {
+            if (!std::isfinite(irows(j)) || !std::isfinite(icols(j))) continue;
             // row and col pixel for kernel image
             Eigen::Index ir = static_cast<Eigen::Index>(std::llround(irows(j)));
             Eigen::Index ic = static_cast<Eigen::Index>(std::llround(icols(j)));

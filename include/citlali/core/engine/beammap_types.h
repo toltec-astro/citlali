@@ -10,6 +10,15 @@
 
 namespace citlali::engine_detail::beammap {
 
+// Optional observations of the existing map-delta calculation. No decision state.
+struct ConvergenceMetricDiagnostic {
+    Eigen::Index valid_pixels = 0;
+    const char *reason = "not_assessed";
+    const char *center_source = "unavailable";
+    bool previous_weight_used = false;
+    bool current_weight_used = false;
+};
+
 struct SoftPriorSlot {
     double x_arcsec = 0.0;
     double y_arcsec = 0.0;

@@ -70,7 +70,7 @@ void Beammap::flag_beammap_position_outliers(
 }
 
 Beammap::BeammapPriorDistanceFrame Beammap::beammap_prior_distance_frame() {
-    double prior_derot_elev_rad = telescope.tel_data["TelElAct"].mean();
+    double prior_derot_elev_rad = detector_tod_uses_native_time() ? 0. : telescope.tel_data["TelElAct"].mean();
     if (!std::isfinite(prior_derot_elev_rad)) {
         prior_derot_elev_rad = 0.0;
     }
@@ -122,8 +122,15 @@ double Beammap::beammap_detector_prior_distance2(
     }
 
     if (frame.apply_derot) {
-        const double rot_az_off = frame.cos_rot * x_arcsec - frame.sin_rot * y_arcsec;
-        const double rot_alt_off = frame.sin_rot * x_arcsec + frame.cos_rot * y_arcsec;
+        auto rotation = frame;
+        if (detector_tod_uses_native_time()) {
+            const double elevation = native_apt_crossings.at(detector_index).sample.actual_el_rad;
+            if (!std::isfinite(elevation)) return std::numeric_limits<double>::quiet_NaN();
+            rotation.cos_rot = std::cos(-elevation);
+            rotation.sin_rot = std::sin(-elevation);
+        }
+        const double rot_az_off = rotation.cos_rot * x_arcsec - rotation.sin_rot * y_arcsec;
+        const double rot_alt_off = rotation.sin_rot * x_arcsec + rotation.cos_rot * y_arcsec;
         x_arcsec = -rot_az_off;
         y_arcsec = -rot_alt_off;
     }

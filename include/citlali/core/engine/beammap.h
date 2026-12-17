@@ -19,6 +19,7 @@
 
 #include <citlali/core/engine/engine.h>
 #include <citlali/core/engine/beammap_types.h>
+#include <citlali/core/engine/detail/beam_native_apt_crossing.h>
 #include <citlali/core/pipeline/timestream_output_context.h>
 #include <citlali/core/utils/ecsv_io.h>
 
@@ -566,7 +567,11 @@ public:
         const BeammapDetectorSourceCenterStats &source_center_stats);
     void configure_detector_source_centers_from_previous_fit();
     double calc_map_support_stddev(Eigen::Index map_index, bool exclude_fit_core = false) const;
-    double calc_beammap_convergence_delta(Eigen::Index map_index) const;
+    double calc_beammap_convergence_delta(
+        Eigen::Index map_index,
+        citlali::engine_detail::beammap::ConvergenceMetricDiagnostic *diagnostic = nullptr) const;
+    YAML::Node beammap_terminal_convergence_diagnostic() const;
+    void write_beammap_terminal_convergence_diagnostic() const;
     void init_empirical_template_calibration_columns();
     void reset_empirical_template_calibration_columns();
     void seed_empirical_template_gaussian_fallback(Eigen::Index n_fallback);
@@ -727,6 +732,14 @@ public:
     void record_beammap_reference_metadata(
         double ref_det_x_t, double ref_det_y_t);
     void preserve_beammap_raw_detector_offsets();
+    std::vector<independent_beam::AptCrossing> native_apt_crossings;
+    void record_native_apt_crossings();
+    using PriorHits = std::vector<std::pair<std::size_t,std::size_t>>;
+    std::map<int,std::vector<PriorHits>> native_prior_pixels;
+    void index_native_prior_samples();
+    double native_prior_elevation(Eigen::Index det, double row, double col) const;
+
+    void write_native_apt_crossings() const;
     void populate_beammap_derotation_elevation();
     void apply_beammap_reference_offsets(
         double ref_det_x_t, double ref_det_y_t);
@@ -745,6 +758,7 @@ public:
         int output_iter, citlali::pipeline::StageProfileCollector &);
     void write_beammap_detector_ptc_tod_stage(
         int output_iter, citlali::pipeline::StageProfileCollector &);
+    bool detector_tod_uses_native_time() const;
     BeammapDetectorTodPreflight prepare_detector_specific_ptc_tod_output();
     BeammapDetectorTodPointingSamples sample_detector_tod_pointing(
         Eigen::Index n_scans);
@@ -859,4 +873,5 @@ public:
 #include <citlali/core/engine/detail/beammap_run_loop_impl.h>
 #include <citlali/core/engine/detail/beammap_finalization_impl.h>
 #include <citlali/core/engine/detail/beammap_convergence_impl.h>
+#include <citlali/core/engine/detail/beammap_terminal_diagnostic_impl.h>
 #include <citlali/core/engine/detail/beammap_output_impl.h>

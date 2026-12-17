@@ -4,6 +4,7 @@
 // Include this only after Beammap has been declared.
 
 #include <citlali/core/pipeline/reduction_config_accessors.h>
+#include <citlali/core/engine/detail/beam_native_apt_impl.inc>
 
 void Beammap::record_beammap_reference_metadata(
     double ref_det_x_t, double ref_det_y_t) {
@@ -19,6 +20,18 @@ void Beammap::preserve_beammap_raw_detector_offsets() {
 }
 
 void Beammap::populate_beammap_derotation_elevation() {
+    if (detector_tod_uses_native_time()) {
+        if (native_apt_crossings.size() != static_cast<std::size_t>(calib.n_dets))
+            throw std::logic_error("Native APT missing fit-pass crossing provenance");
+        auto &elev = calib.apt.at("derot_elev");
+        for (Eigen::Index det = 0; det < calib.n_dets; ++det) {
+            const auto &c = native_apt_crossings.at(det);
+            elev(det) = c.sample.actual_el_rad;
+            if (calib.apt.at("flag")(det) == 0. && !std::isfinite(elev(det)))
+                throw std::runtime_error("Accepted BEAM fit lacks a supported native APT crossing");
+        }
+        return;
+    }
     // per-detector derotation elevation for altaz beammaps
     calib.apt["derot_elev"].setConstant(telescope.tel_data["TelElAct"].mean());
     if (citlali::config::is_altaz_map_pixel_axes(telescope.pixel_axes) &&

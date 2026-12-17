@@ -1,4 +1,7 @@
 #pragma once
+#include <citlali/core/timestream/beam_readout.h>
+#include <citlali/core/config/config_value.h>
+#include <citlali/core/pipeline/output_policy.h>
 
 #include <citlali/core/pipeline/jinc_processing_provenance.h>
 
@@ -18,6 +21,15 @@ void Beammap::timestream_pipeline(
     KidsProc &kidsproc, RawObs &rawobs,
     citlali::pipeline::StageProfileCollector &stage_profile,
     bool write_outputs) {
+    if (!alignment.beam_observation_timing ||
+        !citlali::config::is_naive_map_method(citlali::pipeline::mapmaking_config(*this).method) ||
+        !citlali::pipeline::mapmaking_enabled(*this) ||
+        citlali::pipeline::tod_output_enabled(*this) || rtcproc.run_polarization ||
+        (rtcproc.run_downsample && rtcproc.downsampler.factor != 1) ||
+        citlali::pipeline::beammap_config(*this).iteration.max_iterations != 5 ||
+        citlali::pipeline::timestream_config(*this).type != citlali::config::TodType::xs)
+        throw std::logic_error("Expected five-pass native naive packet BEAM with factor-one sampling and detector TOD only");
+
     (void)stage_profile;
     using input_t = TCData<TCDataKind::RTC, Eigen::MatrixXd>;
     const auto output_flags =
@@ -28,6 +40,17 @@ void Beammap::timestream_pipeline(
     const auto output_expectations =
         citlali::pipeline::beammap_timestream_output_expectations(
             *this, output_flags);
+    independent_beam::require(ptcproc.run_clean && ptcproc.mask_radius_arcsec == 15.0 &&
+        ptcproc.source_mask_radius_arcsec == 15.0 && citlali::config::is_full_processed_weighting_type(ptcproc.weighting_type) &&
+        citlali::config::is_detector_map_grouping(citlali::pipeline::active_map_grouping_name(*this)) &&
+        citlali::config::is_altaz_map_pixel_axes(telescope.pixel_axes) && citlali::pipeline::fruit_loops_config(*this).enabled,
+        "expected the 15 arcsecond full-weight altaz detector FRUIT trial");
+    // Bind the original acquisition columns before scan workers copy the APT.
+    if (!alignment.beam_observation_timing)
+        throw std::logic_error("Missing file-slot to physical-network binding");
+    independent_beam::bind(calib, alignment, independent_beam::read_inputs(),
+        citlali::pipeline::raw_time_chunk_config(*this).flagging.delta_f_min_Hz,
+        alignment.beam_observation_timing->network_ids);
     // progress bar
     tula::logging::progressbar pb(
         [&](const auto &msg) { logger->info("{}", msg); }, 100, "RTC progress ");
@@ -50,13 +73,7 @@ void Beammap::timestream_pipeline(
                 citlali::pipeline::initialize_rtc_scan(
                     rtcdata, telescope, scan);
 
-            citlali::pipeline::populate_rtc_scan_samples(
-                rtcdata, kidsproc, rawobs, scan, telescope, alignment.start_indices,
-                alignment.end_indices, alignment.common_time, alignment.network_times, alignment.masks,
-                citlali::config::timing_gap_interpolation_active(
-                    citlali::pipeline::effective_runtime_values(*this)),
-                scan_length, calib.n_dets,
-                citlali::pipeline::timestream_config(*this).type);
+            rtcdata.scans.data.setZero(scan_length,calib.n_dets);
 
             return rtcdata;
         },
@@ -78,10 +95,11 @@ auto Beammap::run_timestream(
     auto map_grouping_ptr = std::make_shared<std::string>(
         citlali::pipeline::active_map_grouping_name(*this));
 
+    auto packet = std::make_shared<const independent_beam::Inputs>(independent_beam::read_inputs());
     auto farm = grppi::farm(
         citlali::pipeline::runtime_thread_count(*this),
         [&, scans_done_mutex, scans_done_count, output_writers, output_flags,
-         map_grouping_ptr](auto &rtcdata)
+         map_grouping_ptr, packet](auto &rtcdata)
                        -> TCData<TCDataKind::PTC, Eigen::MatrixXd> {
         auto &map_grouping = *map_grouping_ptr;
 
@@ -101,6 +119,10 @@ auto Beammap::run_timestream(
                 rtcproc.filter_edge_guard.context_samples, logger);
         }
 
+        if (!alignment.beam_observation_timing)
+            throw std::logic_error("Missing BEAM observation-native timing");
+        independent_beam::consume(rtcdata,alignment,calib,*packet,telescope.fsmp,
+                                  *alignment.beam_observation_timing);
         // create PTCData
         TCData<TCDataKind::PTC,Eigen::MatrixXd> ptcdata;
         TCData<TCDataKind::RTC,Eigen::MatrixXd> rtc_outer_output;

@@ -15,6 +15,9 @@
 
 #include <fitsio.h>
 #include <spdlog/sinks/null_sink.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <cstdlib>
+#include <iostream>
 
 #include <algorithm>
 #include <array>
@@ -100,6 +103,13 @@ using ScienceMapBufferFixture = mapmaking::MapBuffer;
 
 std::shared_ptr<spdlog::logger> science_map_test_logger() {
     static const auto logger = [] {
+        if (std::getenv("BEAM_QUALIFICATION_ERROR_LOG")) {
+            auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(std::cerr);
+            auto logged = std::make_shared<spdlog::logger>("science-map-fits-test", sink);
+            logged->set_level(spdlog::level::err);
+            logged->set_pattern("[%l] %v");
+            return logged;
+        }
         auto sink = std::make_shared<spdlog::sinks::null_sink_mt>();
         return std::make_shared<spdlog::logger>("science-map-fits-test", sink);
     }();
@@ -2570,4 +2580,499 @@ TEST(science_map_fits_products,
     EXPECT_TRUE(output.images.empty());
 }
 
+
+// Exercise the real Beammap metric, advance boundary, and required sidecar I/O.
+class BeammapTerminalDiagnostic : public ::testing::Test {
+protected:
+    Beammap beam;
+    FitsDirectoryCleanup directory;
+    citlali::pipeline::StageProfileCollector profile;
+
+    void SetUp() override {
+        configure_production_writer_engine(beam);
+        beam.typed_config.runtime.reduction_type = citlali::config::ReductionType::beammap;
+        beam.typed_config.mapmaking.grouping = citlali::config::MapGrouping::detector;
+        auto &config = beam.typed_config.beammap;
+        config.iteration.max_iterations = 3;
+        config.iteration.tolerance = 0.03;
+        config.iteration.convergence_radius_arcsec = 10.;
+        config.phase_strategy.enabled = true;
+        config.phase_strategy.locator_iter = 0;
+        config.phase_strategy.measurement_start_iter = 1;
+        beam.map_indices.n_maps = 3;
+        beam.calib.n_dets = 3;
+        beam.calib.apt["uid"] = Eigen::VectorXd::LinSpaced(3, 10., 12.);
+        beam.calib.apt["array"] = Eigen::VectorXd::Zero(3);
+        beam.calib.apt["nw"] = Eigen::VectorXd::Zero(3);
+        beam.map_fitter.n_params = 6;
+        beam.params = Eigen::MatrixXd::Zero(3, 6);
+        beam.params.col(1).setConstant(2.);
+        beam.params.col(2).setConstant(2.);
+        beam.p0 = beam.params;
+        beam.perrors = beam.params;
+        beam.perror0 = beam.params;
+        beam.converged.resize(3);
+        beam.converged.setConstant(false);
+        beam.converge_iter = Eigen::VectorXi::Constant(3, 1);
+        beam.det_in_vec = {0, 1, 2};
+        beam.det_out_vec.resize(3);
+        beam.omb.parallel_policy = "seq";
+        beam.omb.pixel_size_rad = ASEC_TO_RAD;
+        beam.omb.signal.assign(3, Eigen::MatrixXd::Ones(5, 5));
+        beam.omb.weight.assign(3, Eigen::MatrixXd::Ones(5, 5));
+        beam.omb_copy.signal = beam.omb.signal;
+        beam.omb_copy.weight = beam.omb.weight;
+        beam.current_iter = 2;
+        directory.path = std::filesystem::temp_directory_path() /
+            ("citlali-terminal-diagnostic-" + std::to_string(
+                std::chrono::high_resolution_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(directory.path / "raw");
+        beam.output_paths.obsnum_dir_name = directory.path.string() + "/";
+    }
+    std::filesystem::path sidecar() const {
+        return directory.path / "raw/beammap_terminal_convergence_diagnostic.yaml";
+    }
+};
+
+TEST_F(BeammapTerminalDiagnostic, ThreePassSequencePersistsTerminalPassWithoutFreezing) {
+    beam.current_iter = 0;
+    EXPECT_TRUE(beam.advance_beammap_iteration_state(profile));
+    EXPECT_FALSE(std::filesystem::exists(sidecar()));
+    for (auto &map : beam.omb.signal) map.setConstant(2.);
+    EXPECT_TRUE(beam.advance_beammap_iteration_state(profile));
+    EXPECT_EQ(beam.current_iter, 2);
+    EXPECT_FALSE(beam.converged.any());
+    EXPECT_FALSE(std::filesystem::exists(sidecar()));
+    beam.omb_copy.signal = beam.omb.signal;  // snapshot before measurement 2
+    for (auto &map : beam.omb.signal) map.setConstant(2.02);
+    const Eigen::MatrixXd previous_fit = beam.p0;
+    const Eigen::MatrixXd final_map = beam.omb.signal[0];
+    EXPECT_FALSE(beam.advance_beammap_iteration_state(profile));
+    const auto diagnostic = YAML::LoadFile(sidecar().string());
+    EXPECT_EQ(diagnostic["previous_iteration"].as<int>(), 1);
+    EXPECT_EQ(diagnostic["completed_iteration"].as<int>(), 2);
+    EXPECT_TRUE(diagnostic["consecutive_measurement_pair"].as<bool>());
+    EXPECT_EQ(diagnostic["previous_phase"].as<std::string>(), "measurement_start");
+    EXPECT_EQ(diagnostic["completed_phase"].as<std::string>(), "measurement");
+    EXPECT_EQ(diagnostic["passing_count"].as<int>(), 3);
+    EXPECT_NEAR(diagnostic["rows"][0]["delta"].as<double>(), 0.01, 1e-14);
+    EXPECT_EQ(diagnostic["termination_reason"].as<std::string>(), "maximum_iterations");
+    EXPECT_FALSE(beam.converged.any());
+    EXPECT_TRUE((beam.converge_iter.array() == 1).all());
+    EXPECT_EQ(beam.current_iter, 3);
+    EXPECT_TRUE((beam.p0.array() == previous_fit.array()).all());
+    EXPECT_TRUE((beam.omb.signal[0].array() == final_map.array()).all());
+}
+
+TEST_F(BeammapTerminalDiagnostic, FrozenMapsAreNotMisrepresentedAsNewlyCompared) {
+    beam.converged(0) = true;
+    beam.converge_iter(0) = 2;
+    beam.omb.signal[1].setConstant(1.5);
+    beam.omb.weight[2].setZero();
+    const auto diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["already_frozen_count"].as<int>(), 1);
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 2);
+    EXPECT_EQ(diagnostic["invalid_count"].as<int>(), 1);
+    EXPECT_FALSE(diagnostic["rows"][0]["assessed"].as<bool>());
+    EXPECT_TRUE(diagnostic["rows"][0]["completed_iteration"].IsNull());
+    EXPECT_FALSE(diagnostic["rows"][1]["passed"].as<bool>());
+    EXPECT_EQ(diagnostic["rows"][2]["metric_reason"].as<std::string>(), "no_common_support");
+    EXPECT_FALSE(diagnostic["rows"][2]["passed"].as<bool>());
+}
+
+TEST_F(BeammapTerminalDiagnostic, EarlierFreezeDecisionAndLegacyIterationRemainUnchanged) {
+    beam.current_iter = 1;
+    EXPECT_FALSE(beam.advance_beammap_iteration_state(profile));
+    EXPECT_TRUE(beam.converged.all());
+    EXPECT_TRUE((beam.converge_iter.array() == 2).all());
+    EXPECT_EQ(beam.current_iter, 2);
+    EXPECT_FALSE(std::filesystem::exists(sidecar()));
+}
+
+TEST_F(BeammapTerminalDiagnostic, DisabledAndUnavailableAssessmentsAreExplicit) {
+    beam.typed_config.beammap.iteration.tolerance = 0.;
+    auto diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["rows"][0]["metric_reason"].as<std::string>(), "tolerance_disabled");
+    EXPECT_FALSE(diagnostic["rows"][0]["assessed"].as<bool>());
+    beam.typed_config.beammap.iteration.tolerance = 0.03;
+    beam.typed_config.mapmaking.enabled = false;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["rows"][0]["metric_reason"].as<std::string>(), "mapmaking_disabled");
+    beam.typed_config.mapmaking.enabled = true;
+    beam.current_iter = 0;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["rows"][0]["metric_reason"].as<std::string>(), "no_previous_comparable_map");
+    EXPECT_TRUE(diagnostic["previous_iteration"].IsNull());
+    beam.current_iter = 2;
+    beam.typed_config.beammap.phase_strategy.measurement_start_iter = 3;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 0);
+    beam.typed_config.beammap.phase_strategy.enabled = false;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 3);
+    EXPECT_EQ(diagnostic["completed_phase"].as<std::string>(), "legacy");
+    beam.typed_config.beammap.phase_strategy.enabled = true;
+    beam.typed_config.beammap.phase_strategy.measurement_start_iter = 2;
+    diagnostic = beam.beammap_terminal_convergence_diagnostic();
+    EXPECT_EQ(diagnostic["assessed_count"].as<int>(), 3);
+    EXPECT_FALSE(diagnostic["consecutive_measurement_pair"].as<bool>());
+}
+
+TEST_F(BeammapTerminalDiagnostic, MetricPreservesSupportAndNearZeroRules) {
+    using Detail = citlali::engine_detail::beammap::ConvergenceMetricDiagnostic;
+    Detail detail;
+    EXPECT_DOUBLE_EQ(beam.calc_beammap_convergence_delta(0, &detail), 0.);
+    EXPECT_EQ(detail.valid_pixels, 25);
+    beam.omb_copy.signal[0].setZero();
+    EXPECT_TRUE(std::isinf(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_STREQ(detail.reason, "near_zero_previous_power");
+    beam.omb.signal[0].setZero();
+    EXPECT_DOUBLE_EQ(beam.calc_beammap_convergence_delta(0, &detail), 0.);
+    EXPECT_STREQ(detail.reason, "both_near_zero");
+    beam.omb.signal[0].setConstant(std::numeric_limits<double>::quiet_NaN());
+    EXPECT_TRUE(std::isnan(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_STREQ(detail.reason, "no_common_support");
+    beam.omb.signal[0].setOnes();
+    beam.omb_copy.signal[0].setOnes();
+    beam.omb.weight[0].setZero();
+    beam.omb.weight[0](2, 2) = 1.;
+    EXPECT_TRUE(std::isnan(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_EQ(detail.valid_pixels, 1);
+    EXPECT_STREQ(detail.reason, "insufficient_support");
+    beam.omb.weight[0].setConstant(100.); // weights select, not weight sums
+    beam.omb.signal[0].setConstant(1.02);
+    EXPECT_NEAR(beam.calc_beammap_convergence_delta(0), 0.02, 1e-14);
+    beam.params(0, 1) = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_NEAR(beam.calc_beammap_convergence_delta(0, &detail), 0.02, 1e-14);
+    EXPECT_STREQ(detail.center_source, "previous_fit");
+    beam.omb_copy.signal.clear();
+    EXPECT_TRUE(std::isnan(beam.calc_beammap_convergence_delta(0, &detail)));
+    EXPECT_STREQ(detail.reason, "missing_map");
+}
+
+TEST_F(BeammapTerminalDiagnostic, OutputFailurePropagatesBeforeCounterChanges) {
+    beam.output_paths.obsnum_dir_name = (directory.path / "absent").string();
+    EXPECT_THROW(beam.advance_beammap_iteration_state(profile), std::ios_base::failure);
+    EXPECT_EQ(beam.current_iter, 2);
+    EXPECT_FALSE(beam.converged.any());
+}
+
 }  // namespace
+// Focused native-row and exclusion regression for the commissioning bridge.
+#include <citlali/core/timestream/beam_readout.h>
+#include <unistd.h>
+
+namespace {
+TEST(IndependentBeamInputs, RejectsWrongAcquisitionAndKeepsNativeGaps) {
+    using namespace independent_beam;
+    auto temporary = std::filesystem::temp_directory_path() / ("beam-inputs-" + std::to_string(::getpid()));
+    ASSERT_TRUE(std::filesystem::create_directory(temporary));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path,ec); }
+    } cleanup{temporary};
+    auto folder = temporary/"nw0";
+    std::filesystem::create_directory(folder);
+    std::vector<double> x{1,-2, 3,-4, 5,-6, 7,-8};
+    std::vector<unsigned char> good{1,1, 0,1, 1,1, 1,1};
+    std::ofstream(folder/"0.xs.f64",std::ios::binary).write(
+        reinterpret_cast<const char*>(x.data()), x.size()*sizeof(double));
+    std::ofstream(folder/"0.ok.u8",std::ios::binary).write(
+        reinterpret_cast<const char*>(good.data()), good.size());
+    Inputs packet{temporary,{},{}};
+    packet.networks[0] = Network{{{93,0,0,1,1,0},{12,0,1,1,1,1}},2};
+    packet.sites[93] = {0,0,0,true,0.0,0.0};
+    packet.sites[12] = {0,0,1,false,19.0,-36.0};
+    struct Cal {
+        Eigen::Index n_dets=2;
+        std::map<std::string,Eigen::VectorXd> apt;
+        std::map<int,std::pair<Eigen::Index,Eigen::Index>> nw_limits{{0,{0,2}}};
+    } cal;
+    auto pair=[](double first,double second) {
+        Eigen::VectorXd result(2); result<<first,second; return result;
+    };
+    cal.apt={{"uid",pair(93,12)},{"nw",pair(0,0)},{"array",pair(0,0)},
+             {"kids_tone",pair(0,1)},{"tone_freq",pair(100.,110.)},
+             {"flag",pair(0,0)},{"duplicate_tone",pair(1,1)}};
+    struct Alignment { std::vector<Eigen::VectorXd> network_times; Eigen::VectorXd common_time; } a;
+    Eigen::VectorXd times(4); times << 0.,1.,2.,3.;
+    a.network_times.push_back(times);
+    a.common_time=times;
+    auto wrong=cal;
+    wrong.apt["uid"](0)=94;
+    EXPECT_THROW(bind(wrong,a,packet,20.,{0}),std::runtime_error);
+    bind(cal,a,packet,20.,{0});
+    EXPECT_EQ(cal.apt["flag"](0),1.);
+    EXPECT_EQ(cal.apt[center_az](1),19.);
+    EXPECT_EQ(cal.apt["duplicate_tone"](1),0.);
+    struct Chunk {
+        struct {Eigen::MatrixXd data;} scans;
+        struct {Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> data;} flags;
+        struct {Eigen::VectorXi data;} scan_indices;
+    } chunk;
+    chunk.scans.data=Eigen::MatrixXd::Zero(3,2);
+    chunk.flags.data.setConstant(3,2,false);
+    chunk.flags.data(1,1)=true;
+    chunk.scan_indices.data.resize(4);
+    chunk.scan_indices.data << 1,3,1,3;
+    consume(chunk,a,cal,packet,1.,{0});
+    EXPECT_TRUE(chunk.flags.data.col(0).all());
+    EXPECT_FALSE(chunk.flags.data(0,1));
+    EXPECT_DOUBLE_EQ(chunk.scans.data(0,1),-4.);
+    EXPECT_TRUE(chunk.flags.data(1,1));
+    EXPECT_DOUBLE_EQ(chunk.scans.data(2,1),-8.);
+    // A native-invalid sample remains excluded even on a populated eligible row.
+    good[3]=0;
+    std::ofstream(folder/"0.ok.u8",std::ios::binary).write(
+        reinterpret_cast<const char*>(good.data()),good.size());
+    chunk.flags.data.setConstant(false);
+    consume(chunk,a,cal,packet,1.,{0});
+    EXPECT_TRUE(chunk.flags.data(0,1));
+}
+}
+
+// Append to tests/test_science_map_fits_products.cpp in the qualification build.
+#include <citlali/core/pipeline/beammap_map_population.h>
+#include <citlali/core/pipeline/map_buffer_allocation.h>
+#include <citlali/core/pipeline/timestream_alignment_helpers.h>
+#include <citlali/core/pipeline/timestream_scan_context.h>
+#include <citlali/core/timestream/beam_readout.h>
+#include <unistd.h>
+
+namespace {
+namespace beam_time_test {
+
+constexpr double epoch = 1700000000.0;
+constexpr double pixel_rad = 0.1 * ASEC_TO_RAD;
+constexpr int middle_column = 20;
+
+Eigen::VectorXd unix_times(std::initializer_list<double> offsets) {
+    Eigen::VectorXd times(offsets.size());
+    Eigen::Index i = 0;
+    for (double offset : offsets) times(i++) = epoch + offset;
+    return times;
+}
+
+template <class T>
+void write_native(const std::filesystem::path &path, const std::vector<T> &values) {
+    std::ofstream stream(path, std::ios::binary);
+    stream.write(reinterpret_cast<const char *>(values.data()),
+                 static_cast<std::streamsize>(sizeof(T) * values.size()));
+    stream.close();
+    ASSERT_TRUE(stream) << path;
+}
+
+void set_raw_trajectory(engine::Telescope &telescope, int direction, double rate_hz) {
+    telescope.logger = science_map_test_logger();
+    telescope.pixel_axes = "altaz";
+    telescope.sim_obs = true;
+    telescope.fsmp = telescope.d_fsmp = rate_hz;
+    auto &raw = telescope.tel_data;
+    raw["TelTime"] = unix_times({-0.03, 0.04});
+    raw["SourceAz"] = Eigen::Vector2d::Constant(1.0);
+    raw["SourceEl"] = Eigen::Vector2d::Constant(0.8);
+    raw["TelElAct"] = raw.at("SourceEl");
+    // Projected tangent-plane speed is exactly +/-100 arcsec per second.
+    raw["TelAzAct"] = raw.at("SourceAz").array() +
+        (raw.at("TelTime").array() - epoch) * (direction * 100.0 * ASEC_TO_RAD / std::cos(0.8));
+    for (const auto *key : {"TelElCor", "TelAzCor", "TelRa", "TelDec"})
+        raw[key] = Eigen::Vector2d::Zero();
+    telescope.tel_header["Header.Source.Ra"] = Eigen::VectorXd::Zero(1);
+    telescope.tel_header["Header.Source.Dec"] = Eigen::VectorXd::Zero(1);
+}
+
+void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_displacement,
+              double lookup_sec = 0., int first_nw0_displacement = -2, int first_nw1_displacement = 3, bool sparse = false) {
+    SCOPED_TRACE(::testing::Message() << "slew=" << direction << " equal_clocks=" << equal_clocks
+                                     << " sample_rate_hz=" << rate_hz);
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto folder = std::filesystem::temp_directory_path() /
+        ("beam-native-map-" + std::to_string(::getpid()) + "-" + std::to_string(nonce));
+    ASSERT_TRUE(std::filesystem::create_directory(folder));
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
+    } cleanup{folder};
+
+    Beammap beam;
+    auto &cal = beam.calib;
+    auto &alignment = beam.alignment;
+    auto &telescope = beam.telescope;
+    const int lo = sparse ? 9 : 0;
+    const int hi = sparse ? 12 : 1;
+    const std::vector<Eigen::Index> clock_ids = sparse ? std::vector<Eigen::Index>{hi,lo}
+                                                       : std::vector<Eigen::Index>{lo,hi};
+    cal.n_dets = cal.n_nws = 2;
+    cal.n_arrays = 1;
+    cal.run_hwpr = false;
+    cal.nw_limits = {{lo, {0, 1}}, {hi, {1, 2}}};
+    cal.array_limits = {{0, {0, 2}}};
+    cal.apt["nw"] = Eigen::Vector2d(lo, hi);
+    cal.apt["uid"] = Eigen::Vector2d(31, 85);
+    cal.apt["tone_freq"] = Eigen::Vector2d(600e6, 700e6);
+    for (const auto *key : {"array", "flag", "x_t", "y_t", "kids_tone", "duplicate_tone"})
+        cal.apt[key] = Eigen::Vector2d::Zero();
+    const double period = 1.0 / rate_hz;
+    alignment.common_time = unix_times({-period, 0, period, 2.0 * period});
+    const double earlier = equal_clocks ? 0 : -0.002;
+    const double later = equal_clocks ? 0 : 0.003;
+    alignment.network_times = {
+        unix_times({-period + earlier, earlier, period + earlier, 2.0 * period + earlier}),
+        unix_times({-period + later, later, 2.0 * period + later})};
+    if (sparse) std::swap(alignment.network_times[0],alignment.network_times[1]);
+    // NW1 really lacks its third packet. No masked placeholder in the native files.
+    independent_beam::Inputs packet{folder, {}, {}};
+    packet.networks[lo] = independent_beam::Network{{{31,lo,0,1,0,0}},1};
+    packet.networks[hi] = independent_beam::Network{{{85,hi,0,1,0,0}},1};
+    const std::vector<std::vector<double>> signal{{900, 11, -15, 901}, {902, 21, 903}};
+    for (int net = 0; net < 2; ++net) {
+        const auto dir = folder / ("nw" + std::to_string(net == 0 ? lo : hi));
+        ASSERT_TRUE(std::filesystem::create_directory(dir));
+        write_native(dir / "0.xs.f64", signal[net]);
+        write_native(dir / "0.ok.u8", std::vector<unsigned char>(signal[net].size(), 1));
+    }
+    independent_beam::bind(cal, alignment, packet, 0.0, clock_ids);
+    set_raw_trajectory(telescope, direction, rate_hz);
+    citlali::pipeline::NativePointingOffsetsArcsec origin;
+    for (const auto *axis : {"az", "alt"}) origin[axis] = Eigen::VectorXd::Zero(1);
+    independent_beam::BeamObservationTiming timing{
+        137758, citlali::pipeline::RawTelescopeTrajectory{telescope.tel_data},
+        citlali::pipeline::NativePointingOffsetModel{origin, unix_times({-0.03, 0.04})},
+        clock_ids, 0, 2, lookup_sec};
+    citlali::pipeline::interpolate_telescope_data_to_common_time(
+        telescope.tel_data, alignment.common_time, true);
+    telescope.calc_tan_pointing();
+
+    std::map<std::string, Eigen::VectorXd> offsets;
+    for (const auto *axis : {"az", "alt"}) offsets[axis] = Eigen::VectorXd::Zero(4);
+    TCData<TCDataKind::RTC, Eigen::MatrixXd> rtc;
+    rtc.index.data = 0;
+    rtc.scan_indices.data.resize(4);
+    rtc.scan_indices.data << 1, 2, 0, 3;
+    rtc.scans.data.setZero(4, 2);
+    citlali::pipeline::copy_rtc_scan_context(rtc, telescope, offsets);
+    citlali::pipeline::initialize_rtc_flags(rtc);
+    independent_beam::consume(rtc, alignment, cal, packet, telescope.fsmp, timing);
+
+    auto &proc = beam.rtcproc;
+    proc.logger = science_map_test_logger();
+    proc.run_timestream = true;
+    proc.run_pointing = proc.run_fruit_loops = proc.run_tod_output = false;
+    proc.run_polarization = proc.run_kernel = proc.run_despike = false;
+    proc.run_tod_filter = proc.run_tod_notch = proc.run_tod_iir_highpass = false;
+    proc.run_downsample = proc.run_calibrate = proc.run_extinction = false;
+    proc.filter_edge_guard.enabled = false;
+    proc.line_audit.enabled = false;
+    proc.altaz_destripe.enabled = false;
+    proc.network_step_mask.enabled = proc.impulsive_coincidence.enabled = false;
+    proc.coherent_iq_mode_observer_enabled = false;
+    beam.ptcs.resize(1);
+    auto &ptc = beam.ptcs.front();
+    ptc.map_indices.data = proc.run(rtc, ptc, cal, telescope, pixel_rad, "detector");
+    ASSERT_EQ(ptc.scans.data.rows(), 2);
+    ASSERT_FALSE(ptc.flags.data(0, 0));
+    ASSERT_FALSE(ptc.flags.data(0, 1));
+    ASSERT_FALSE(ptc.flags.data(1, 0));
+    ASSERT_TRUE(ptc.flags.data(1, 1));
+    ASSERT_DOUBLE_EQ(ptc.scans.data(0, 0), 11.0);
+    ASSERT_DOUBLE_EQ(ptc.scans.data(1, 0), -15.0);
+    ASSERT_DOUBLE_EQ(ptc.scans.data(0, 1), 21.0);
+    ASSERT_TRUE(ptc.beam_native_support);
+    EXPECT_EQ(ptc.beam_native_support->obsnum(), 137758);
+    EXPECT_EQ(ptc.beam_native_support->scope().subobservation, 0);
+    EXPECT_EQ(ptc.beam_native_support->scope().scan, 2);
+    for (const auto [net, row, physical] :
+         {std::tuple{0, 0, 1}, std::tuple{0, 1, 2}, std::tuple{1, 0, 1}}) {
+        const auto &support = ptc.beam_native_support->sample(net == 0 ? lo : hi, row);
+        EXPECT_EQ(support.native_row, physical);
+        EXPECT_DOUBLE_EQ(support.unix_sec, alignment.network_times[sparse ? 1-net : net](physical));
+        EXPECT_DOUBLE_EQ(support.residual_sec, support.unix_sec - alignment.common_time(row + 1));
+    }
+    const auto &missing = ptc.beam_native_support->sample(hi, 1);
+    EXPECT_EQ(missing.native_row, -1);
+    EXPECT_FALSE(std::isfinite(missing.unix_sec));
+    ptc.weights.data = Eigen::Vector2d(2.0, 3.0);
+
+    beam.calib_scans = {cal};
+    beam.naive_mm.logger = science_map_test_logger();
+    beam.naive_mm.run_polarization = false;
+    auto &map = beam.omb;
+    map.map_grouping = "detector";
+    map.parallel_policy = "seq";
+    map.n_rows = 3;
+    const int origin_column = lookup_sec == 0. ? middle_column : 2 * middle_column;
+    map.n_cols = 2 * origin_column + 1;
+    map.pixel_size_rad = pixel_rad;
+    citlali::pipeline::allocate_map_matrices(map, 2, false, false, false, false);
+    std::vector<int> scan_in{0}, scan_out(1);
+    int visited = 0;
+    const auto accumulate = [&] {
+        citlali::pipeline::populate_beammap_maps_production(
+            citlali::config::MapGrouping::detector, citlali::config::MapMethod::naive,
+            "seq", beam.jinc_mm, beam.naive_mm, map, beam.cmb, beam.ptcs,
+            beam.calib_scans, scan_in, scan_out, telescope, cal.apt.at("array"),
+            false, nullptr, beam.naive_mm.logger, [&] { ++visited; });
+    };
+    accumulate();
+    ASSERT_EQ(visited, 1);
+    // Independent analytic pixel oracle including the gap, sign and RTC trim.
+    const int first0 = origin_column + direction * (equal_clocks ? 0 : first_nw0_displacement);
+    const int second0 = origin_column + direction * second_nw0_displacement;
+    const int first1 = origin_column + direction * (equal_clocks ? 0 : first_nw1_displacement);
+    auto weights0 = Eigen::MatrixXd::Zero(map.n_rows, map.n_cols).eval();
+    auto weights1 = weights0;
+    auto numerator0 = weights0;
+    auto numerator1 = weights0;
+    weights0(1, first0) = weights0(1, second0) = 2.0;
+    weights1(1, first1) = 3.0;
+    numerator0(1, first0) = 22.0;
+    numerator0(1, second0) = -30.0;
+    numerator1(1, first1) = 63.0;
+    EXPECT_EQ(map.weight.at(0), weights0);
+    EXPECT_EQ(map.weight.at(1), weights1);
+    EXPECT_EQ(map.signal.at(0), numerator0);
+    EXPECT_EQ(map.signal.at(1), numerator1);
+    if (equal_clocks) {
+        // Equal clock phases could hide accidental fallback in a numerical comparison.
+        ptc.beam_native_support.reset();
+        EXPECT_THROW(accumulate(), std::logic_error);
+        EXPECT_EQ(visited, 1);
+        EXPECT_EQ(map.weight.at(0), weights0);
+        EXPECT_EQ(map.weight.at(1), weights1);
+    }
+}
+
+TEST(BeamNativeTime, ForwardSlewUsesNativePhaseAndPreservesGap) { exercise(1, false, 100., 8); }
+TEST(BeamNativeTime, ReverseSlewUsesNativePhaseAndPreservesGap) { exercise(-1, false, 100., 8); }
+TEST(BeamNativeTime, CoincidentClocksReproduceTickPixels) { exercise(1, true, 100., 10); }
+TEST(BeamNativeTime, Neptune137758Cadence) {
+    // (8.192 - 2) ms at +100 arcsec/s puts the second NW0 sample at +0.6192 arcsec.
+    exercise(1, false, 122.0703125, 6);
+}
+
+TEST(BeamSparseNetwork, ShiftedForwardSparseReorderedClocksAndGap) {
+    exercise(+1, false, 122.0703125, 23, .016384, 14, 19, true);
+}
+TEST(BeamSparseNetwork, ShiftedReverseSparseReorderedClocksAndGap) {
+    exercise(-1, false, 122.0703125, 23, .016384, 14, 19, true);
+}
+TEST(BeamSparseNetwork, RejectsMissingAndDuplicateClockIds) {
+    EXPECT_THROW(independent_beam::beam_clock_slot({9,12}, 10), std::invalid_argument);
+    EXPECT_THROW(independent_beam::beam_clock_slot({9,9}, 9), std::invalid_argument);
+}
+
+}  // namespace beam_time_test
+}  // namespace
+
+#include "beam_processing_fixture.inc"
+#include "beam_processing_rtc.inc"
+#include "beam_processing_ptc.inc"
+#include "beam_processing_fruit.inc"
+#include "beam_processing_cycle.inc"
+#include "beam_processing_selection.inc"
+#include "beam_processing_export.inc"
+#include "beam_offset_fixture.inc"
+
+#include "apt_crossing_fixture.inc"
+
+#include "native_prior_test.inc"

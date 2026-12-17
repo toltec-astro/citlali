@@ -41,6 +41,15 @@ Eigen::Index Engine::apply_model_protected_ptc_line_audit(
         return 0;
     }
 
+    ptcdata.require_bound_beam_support(calib_for_scan.apt);
+    const auto &edge_guard = citlali::pipeline::raw_time_chunk_config(*this).filter.edge_guard;
+    const bool native = static_cast<bool>(ptcdata.beam_native_support);
+    if (native && audit_policy.ptc_apply_detector_notches)
+        throw std::logic_error("Detector-local PTC notches are unqualified for native BEAM");
+    if (native && edge_guard.enabled && edge_guard.apply_dynamic_notch &&
+        !(edge_guard.min_samples == edge_guard.max_samples && edge_guard.max_samples > 0))
+        throw std::logic_error("Native BEAM model-protected notches require a fixed edge guard in samples");
+
     auto audit = base_audit;
     audit.pre_filter_enabled = false;
     audit.post_filter_enabled = false;
@@ -57,7 +66,7 @@ Eigen::Index Engine::apply_model_protected_ptc_line_audit(
     }
 
     const double fs_hz = processed_time_chunk_fs_hz();
-    if (!std::isfinite(fs_hz) || fs_hz <= 0.0) {
+    if (!native && (!std::isfinite(fs_hz) || fs_hz <= 0.0)) {
         logger->warn("skipping model-protected PTC line-audit notch pass; invalid fs_hz={}", fs_hz);
         return 0;
     }
@@ -66,13 +75,11 @@ Eigen::Index Engine::apply_model_protected_ptc_line_audit(
     Eigen::Index max_notches_per_timestream = 0;
 
     if (audit.fixed_notch_enabled) {
-        const Eigen::Index n_fixed_sections =
-            rtcproc.count_rtc_line_audit_fixed_notches(fs_hz, audit);
         const auto n_fixed =
             rtcproc.apply_rtc_line_audit_fixed_notches(ptcdata, fs_hz, audit);
         total_notches += n_fixed;
         if (n_fixed > 0) {
-            max_notches_per_timestream += n_fixed_sections;
+            max_notches_per_timestream += n_fixed;
         }
     }
 
@@ -112,14 +119,11 @@ Eigen::Index Engine::apply_model_protected_ptc_line_audit(
 
     if (total_notches > 0) {
         ptcdata.status.tod_filtered = true;
-        const auto &edge_guard =
-            citlali::pipeline::raw_time_chunk_config(*this)
-                .filter.edge_guard;
         if (edge_guard.enabled && edge_guard.apply_dynamic_notch &&
             max_notches_per_timestream > 0) {
             const double min_width_hz =
                 std::min(audit.apply_min_width_hz, audit.detector_notch_min_width_hz);
-            Eigen::Index guard_samples =
+            Eigen::Index guard_samples = native ? edge_guard.min_samples :
                 max_notches_per_timestream *
                 timestream::Filter::notch_settle_samples_for_width(
                     fs_hz, min_width_hz,

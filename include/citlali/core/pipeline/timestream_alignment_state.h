@@ -1,5 +1,7 @@
 #pragma once
 
+namespace independent_beam { struct BeamObservationTiming; }
+
 #include <citlali/core/pipeline/native_observation_carriers.h>
 #include <citlali/core/pipeline/timestream_clock_reconciliation.h>
 
@@ -13,6 +15,7 @@
 namespace citlali::pipeline {
 
 struct TimestreamAlignmentState {
+    std::shared_ptr<const independent_beam::BeamObservationTiming> beam_observation_timing;
     std::shared_ptr<const NativeAlignmentPlan> native_alignment_plan;
     std::shared_ptr<const RawTelescopeTrajectory>
         raw_telescope_trajectory;
@@ -32,6 +35,7 @@ struct TimestreamAlignmentState {
 
 inline void clear_alignment_windows(TimestreamAlignmentState &state) {
     state.clock_evidence.clear();
+    state.beam_observation_timing.reset();
     state.native_carriers.reset();
     state.native_pointing_plan.reset();
     state.raw_telescope_trajectory.reset();
