@@ -20,6 +20,7 @@
 #include <set>
 
 #include <citlali/core/engine/engine.h>
+#include <citlali/core/pipeline/beam_noise_trial.h>
 #include <citlali/core/engine/beammap_types.h>
 #include <citlali/core/engine/detail/beam_native_apt_crossing.h>
 #include <citlali/core/pipeline/timestream_output_context.h>
@@ -387,7 +388,8 @@ public:
         int scan_index, bool locator_iter, bool measurement_iter,
         bool detector_grouping,
         const std::shared_ptr<std::mutex> &ptc_line_audit_mutex,
-        citlali::pipeline::PtcEigensolve solver=citlali::pipeline::PtcEigensolve::leading_plus_four);
+        citlali::pipeline::PtcEigensolve solver=citlali::pipeline::PtcEigensolve::leading_plus_four,
+        citlali::pipeline::BeamNoiseTrial *trial=nullptr);
     bool subtract_beammap_model_for_ptc_scan(int scan_index, bool measurement_iter,
         citlali::pipeline::DetectorFruit &feedback);
     void restore_beammap_model_for_ptc_scan(int scan_index, bool measurement_iter,
@@ -395,7 +397,7 @@ public:
     void remove_bad_beammap_dets_for_scan(int scan_index, bool locator_iter,
                                           bool detector_grouping);
     void apply_beammap_ptc_scan_weights(int scan_index, bool measurement_iter,
-                                        bool detector_grouping);
+                                        bool detector_grouping, citlali::pipeline::BeamNoiseTrial *trial=nullptr);
     void run_beammap_ptc_cleaning_pass(bool locator_iter,
                                        bool measurement_iter,
                                        bool detector_grouping,

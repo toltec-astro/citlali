@@ -25,8 +25,9 @@ struct PtcDetectorNoiseEvidence {
     PointWeighting weighting=PointWeighting::inverse_noise;
     std::size_t eligible_count=0, source_free_count=0, reference_count=0,
         remaining_count=0;
-    // Offset is mJy/nominal-beam, slope is dimensionless, variances are
-    // (mJy/nominal-beam)^2, and coefficients have the reciprocal units.
+    // Offset uses the supplied signal units (mJy/nominal-beam for POINT
+    // and SCIENCE, native x for the BEAM trial). Slope is dimensionless.
+    // Variances use squared signal units, coefficients reciprocal units.
     std::optional<double> reference_offset, reference_slope, reference_variance,
         remaining_variance, cleaning_coefficient, map_coefficient;
     std::string reference_reason, remaining_reason;
@@ -35,6 +36,13 @@ struct PtcDetectorNoiseEvidence {
     std::string window_exclusion;
     std::size_t application_opportunities=0;
 };
+// One native network, one physical scan segment. All columns share signal
+// units (BEAM x or calibrated brightness). Variances retain those units squared.
+// The two masks describe data admission and training support independently.
+std::vector<PtcDetectorNoiseEvidence> ptc_reference_noise(
+    const PtcMatrix &, const PtcMask &eligible, const PtcMask &source_free);
+double ptc_map_coefficient(double reference_variance, double remaining_variance);
+
 struct PtcInverseNoiseResult {
     // Full input axes, physical mJy/nominal-beam. Excluded storage is zero and
     // carries a nonzero cause; it is never an observed zero.

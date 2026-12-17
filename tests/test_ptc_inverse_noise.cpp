@@ -472,6 +472,25 @@ TEST(SharedProcessing, CompleteDataAgreeAcrossProjectionPolicies) {
     EXPECT_THROW(ptc_learn(p,req),std::invalid_argument);
 }
 
+TEST(SharedProcessing, ReferenceAndMapWeightsMatchWeightedPipeline) {
+    auto x=fixture();
+    PtcMask use=PtcMask::Ones(x.rows(),x.cols()),off=use;
+    const auto ref=ptc_reference_noise(x,use,off);
+    const auto actual=run(x);
+    ASSERT_EQ(ref.size(),actual.detectors.size());
+    for(std::size_t j=0;j<ref.size();++j) {
+        const auto &e=actual.detectors[j];
+        ASSERT_TRUE(ref[j].reference_variance && e.remaining_variance && e.map_coefficient);
+        EXPECT_EQ(ref[j].reference_variance,e.reference_variance);
+        EXPECT_DOUBLE_EQ(*e.map_coefficient,1./std::max(*ref[j].reference_variance,*e.remaining_variance));
+    }
+    EXPECT_DOUBLE_EQ(ptc_map_coefficient(4.,1.),.25);
+    EXPECT_DOUBLE_EQ(ptc_map_coefficient(4.,8.),.125);
+    EXPECT_THROW(ptc_map_coefficient(0.,1.),std::invalid_argument);
+    off.resize(1,1);
+    EXPECT_THROW(ptc_reference_noise(x,use,off),std::invalid_argument);
+}
+
 TEST(SharedProcessing, ProtectionUnitsEdgesAndSecondCenter) {
     const auto degrees=SourceDisks::tangent_degrees(15.);
     const double radius=15.*std::acos(-1.)/(180.*3600.);

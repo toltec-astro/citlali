@@ -107,6 +107,40 @@ TEST(BeamPointingOffset, FruitSubtractsAndRestoresAtShiftedCrossings) {
         beam_fruit_time_test::check_transfer(direction, false, .016384);
 }
 
+TEST(BeamPointingOffset, ReferenceUsesOnlyOwnNetworkAndOffSourceSamples) {
+    using namespace beam_processing_ptc_test;
+    using namespace citlali::pipeline;
+    for(int direction:{-1,1}) {
+        Beammap beam;
+        Ptc c;
+        const auto masked=configure(beam,c,direction,false,samples,.016384);
+        beam.ptcproc.configure_beam_source_protection(true, true);
+        auto learn=[&] {
+            BeamNoiseTrial trial;
+            trial.treatment=beam_treatment("weighting");
+            trial.learn(beam.ptcproc,c,beam.calib.apt,true);
+            return trial;
+        };
+        auto before=learn();
+        ASSERT_TRUE(before.reference.at(0));
+        for(int d=0;d<2*per_network;++d)for(int t=0;t<samples;++t)
+            if(masked(t,d) || d>=per_network)c.scans.data(t,d)=1.e6;
+        auto after=learn();
+        for(int d=0;d<per_network;++d)EXPECT_EQ(before.reference.at(d),after.reference.at(d));
+        EXPECT_FALSE(after.reference.at(per_network));
+        Eigen::VectorXd w=Eigen::VectorXd::Ones(2*per_network);
+        const double ceiling=1. / *before.reference.at(0);
+        w(0)=ceiling*2;
+        w(1)=0.;
+        after.limit(w);
+        EXPECT_DOUBLE_EQ(w(0),ceiling);
+        EXPECT_EQ(w(1),0.);
+        EXPECT_EQ(w(per_network),1.);
+        EXPECT_EQ(after.networks.at(1).unavailable,static_cast<std::size_t>(per_network));
+        EXPECT_THROW(beam_treatment("both"),std::invalid_argument);
+    }
+}
+
 TEST(BeamPointingOffset, PcaAndFullWeightExcludeShiftedDisk) {
     using namespace beam_processing_ptc_test;
     for (int direction : {-1, +1}) {

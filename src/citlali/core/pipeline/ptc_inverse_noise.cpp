@@ -60,8 +60,20 @@ void visit_references(const PtcMatrix &values,const PtcMask &eligible,
     }
 }
 
-std::vector<PtcDetectorNoiseEvidence> reference_noise(const PtcMatrix &values,
+} // namespace
+
+double ptc_map_coefficient(double reference_variance,double remaining_variance) {
+    if(!(reference_variance>0) || !std::isfinite(reference_variance) ||
+       !(remaining_variance>=0) || !std::isfinite(remaining_variance))
+        throw std::invalid_argument("Invalid empirical PTC variance");
+    return 1/std::max(reference_variance,remaining_variance);
+}
+
+std::vector<PtcDetectorNoiseEvidence> ptc_reference_noise(const PtcMatrix &values,
     const PtcMask &eligible,const PtcMask &source_free) {
+    if(eligible.rows()!=values.rows() || eligible.cols()!=values.cols() ||
+       source_free.rows()!=values.rows() || source_free.cols()!=values.cols())
+        throw std::invalid_argument("PTC reference support axes differ");
     std::vector<PtcDetectorNoiseEvidence> evidence(values.cols());
     std::vector<double> means(values.cols(),0);
     std::vector<Regression> regressions(values.cols());
@@ -107,6 +119,7 @@ std::vector<PtcDetectorNoiseEvidence> reference_noise(const PtcMatrix &values,
     }
     return evidence;
 }
+namespace {
 // This screen handles individual shortages. Pairwise overlap is assessed
 // separately on actual fit columns, after reference qualification.
 void exclude_short_windows(PtcMask &admitted, const PtcMask &source_free,
@@ -184,7 +197,7 @@ PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
     } else if (window_support!=PointWindowSupport::historical) {
         throw std::invalid_argument("PTC unknown window support policy");
     }
-    out.detectors=reference_noise(values,out.effective_eligible,source_free);
+    out.detectors=ptc_reference_noise(values,out.effective_eligible,source_free);
     for (std::size_t d=0; d<removed.size(); ++d) {
         if (!removed[d].window_exclusion.empty()) out.detectors[d]=std::move(removed[d]);
     }
@@ -236,7 +249,7 @@ PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
             if(!(variance>=0) || !std::isfinite(variance))e.remaining_reason="nonfinite-remaining-variance";
             else {
                 e.remaining_variance=variance;
-                e.map_coefficient=weighting==PointWeighting::equal_control?1.:1/std::max(*e.reference_variance,variance);
+                e.map_coefficient=weighting==PointWeighting::equal_control?1.:ptc_map_coefficient(*e.reference_variance,variance);
                 e.remaining_reason="available";
             }
         }

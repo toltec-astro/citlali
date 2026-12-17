@@ -82,7 +82,8 @@ void Beammap::remove_bad_beammap_dets_for_scan(int scan_index,
 
 void Beammap::apply_beammap_ptc_scan_weights(int scan_index,
                                              bool measurement_iter,
-                                             bool detector_grouping) {
+                                             bool detector_grouping,
+                                             citlali::pipeline::BeamNoiseTrial *trial) {
     auto map_grouping =
         citlali::pipeline::active_map_grouping_name(*this);
     if (detector_grouping) {
@@ -122,6 +123,7 @@ void Beammap::apply_beammap_ptc_scan_weights(int scan_index,
                 ptcs[scan_index].index.data + 1,
                 detector_weighting_mode_name);
             ptcproc.calc_weights(ptcs[scan_index], calib_scans[scan_index].apt, telescope);
+            if(trial)trial->limit(ptcs[scan_index].weights.data);
             calib_scans[scan_index] = ptcproc.reset_weights(
                 ptcs[scan_index], calib_scans[scan_index], map_grouping);
         }
@@ -143,7 +145,7 @@ Beammap::AuditInterval Beammap::process_beammap_ptc_scan(
     int scan_index, bool locator_iter, bool measurement_iter,
     bool detector_grouping,
     const std::shared_ptr<std::mutex> &ptc_line_audit_mutex,
-    citlali::pipeline::PtcEigensolve solver) {
+    citlali::pipeline::PtcEigensolve solver, citlali::pipeline::BeamNoiseTrial *trial) {
     citlali::pipeline::DetectorFruit feedback;
     const bool model_subtracted_for_ptc_line_audit =
         subtract_beammap_model_for_ptc_scan(scan_index, measurement_iter, feedback);
@@ -169,19 +171,21 @@ Beammap::AuditInterval Beammap::process_beammap_ptc_scan(
     logger->info("processed time chunk processing for scan {}", scan_index + 1);
     auto map_grouping =
         citlali::pipeline::active_map_grouping_name(*this);
+    if(trial)trial->learn(ptcproc,ptcs[scan_index],calib_scans[scan_index].apt,measurement_iter);
     ptcproc.run(
         ptcs[scan_index], ptcs[scan_index], calib_scans[scan_index],
         telescope.pixel_axes, map_grouping, solver);
 
     restore_beammap_model_for_ptc_scan(scan_index, measurement_iter, feedback);
     remove_bad_beammap_dets_for_scan(scan_index, locator_iter, detector_grouping);
-    apply_beammap_ptc_scan_weights(scan_index, measurement_iter, detector_grouping);
+    apply_beammap_ptc_scan_weights(scan_index, measurement_iter, detector_grouping,trial);
     auto &chunk = ptcs[scan_index];
     independent_beam::for_excluded(calib_scans[scan_index].apt, [&](Eigen::Index c) {
         if (!chunk.flags.data.col(c).all()) throw std::runtime_error("Excluded detector has live samples");
         chunk.weights.data(c) = 0.;
     });
 
+    if(trial)trial->measure(ptcproc,chunk,calib_scans[scan_index].apt);
     citlali::pipeline::record_jinc_ptc_scan_state_if_available(
         *this, ptcs[scan_index], calib_scans[scan_index].apt,
         ptcs[scan_index].map_indices.data);
@@ -211,14 +215,28 @@ void Beammap::run_beammap_ptc_cleaning_pass(bool locator_iter,
             throw std::logic_error("Inconsistent BEAM native support across scans");
     }
     ptcproc.configure_beam_source_protection(detector_grouping, native_support);
+    const auto *experiment = std::getenv("BEAM_INTERPOLATION_TRIAL");
+    const auto treatment = citlali::pipeline::beam_treatment(experiment);
     logger->info("BEAM pass={} source_protection={} cleaning_radius_arcsec={} "
-                 "weight_radius_arcsec={} reference_cap=off",
+                 "weight_radius_arcsec={} reference_cap={}",
                  current_iter, ptcproc.explicit_detector_centers
                     ? "registered_or_feedback_v1" : "legacy_map_center",
-                 ptcproc.mask_radius_arcsec, ptcproc.source_mask_radius_arcsec);
+                 ptcproc.mask_radius_arcsec, ptcproc.source_mask_radius_arcsec,
+                 treatment == citlali::pipeline::BeamTreatment::weighting ? "on" : "off");
     // An explicit benchmark uses this same executable for both arms.
     // Normal BEAM never opens a group trace.
     const auto *arm=std::getenv("BEAM_PCA_BENCHMARK");
+    std::vector<citlali::pipeline::BeamNoiseTrial> trials;
+    if(experiment) {
+        if(arm || !detector_grouping || ptcs.empty() || !ptcs.front().beam_native_support ||
+           ptcproc.weighting_type!="full" || ptcproc.mask_radius_arcsec!=15. ||
+           ptcproc.source_mask_radius_arcsec!=15. ||
+           citlali::pipeline::beammap_config(*this).detector_weighting_mode!=
+                citlali::config::BeammapDetectorWeightingMode::ptc_after_iter0)
+            throw std::invalid_argument("Expected native 15 arcsec BEAM noise trial with full weights after M0");
+        trials.resize(ptcs.size());
+        for(auto &trial:trials)trial.treatment=treatment;
+    }
     auto solver=citlali::pipeline::PtcEigensolve::leading_plus_four;
     if(arm) {
         if(ptcs.empty() || !ptcs.front().beam_native_support ||
@@ -237,10 +255,26 @@ void Beammap::run_beammap_ptc_cleaning_pass(bool locator_iter,
     grppi::map(tula::grppi_utils::dyn_ex(omb.parallel_policy), scan_in_vec, scan_out_vec, [&](auto i) {
         intervals[i] = process_beammap_ptc_scan(
             i, locator_iter, measurement_iter, detector_grouping,
-            ptc_line_audit_mutex,solver);
+            ptc_line_audit_mutex,solver,experiment ? &trials[i] : nullptr);
         return 0;
     });
 
+    if(experiment) {
+        const auto profile=stage_profile.output_path();
+        if(profile.empty())throw std::runtime_error("Missing BEAM trial profile directory");
+        std::ofstream evidence;
+        evidence.exceptions(std::ios::failbit | std::ios::badbit);
+        evidence.open(std::filesystem::path(profile).parent_path() /
+                      ("beam-noise-"+std::to_string(current_iter)+".tsv"));
+        evidence<<"arm\tpass\tscan\tnw\tmeasurement\tactive\tunknown\tsamples\tin_known_disk\torigin_only"
+                  "\tpositive\tlimited\tunavailable\tafter_reset\tweighted_samples\tweighted_in_known_disk\n";
+        for(std::size_t i=0;i<trials.size();++i)for(const auto &[nw,c]:trials[i].networks)
+            evidence<<experiment<<'\t'<<current_iter<<'\t'<<i<<'\t'<<nw<<'\t'<<measurement_iter
+                    <<'\t'<<c.active<<'\t'<<c.unknown<<'\t'<<c.samples<<'\t'<<c.protected_samples
+                    <<'\t'<<c.origin_only<<'\t'<<c.positive<<'\t'<<c.limited<<'\t'<<c.unavailable<<'\t'<<c.after_reset
+                    <<'\t'<<c.weighted_samples<<'\t'<<c.weighted_crossings<<'\n';
+        evidence.close();
+    }
     if(arm) {
         const auto profile=stage_profile.output_path();
         if(profile.empty())throw std::runtime_error("Missing PCA benchmark profile directory");
