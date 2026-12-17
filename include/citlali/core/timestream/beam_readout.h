@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-// Private to the independent commissioning executable. UIDs here identify a
+// Adapter for the explicit --beam-v3 packet entry point. UIDs here identify a
 // row in the acquisition bound by the launch receipt. No cross-tune UID join.
 namespace independent_beam {
 

@@ -1,5 +1,6 @@
 #include <citlali_config/config.h>
 #include "point_native.h"
+#include "beam_v3.h"
 #include <citlali_config/gitversion.h>
 #include <citlali_config/default_config.h>
 #include <tula/logging.h>
@@ -21,14 +22,15 @@ using rc_t = citlali::cli::RuntimeConfig;
 
 // @brief Run citlali reduction.
 /// @param rc The runtime config.
-int run(const rc_t &rc) {
+int run(const rc_t &rc, bool beam_v3) {
     auto run_environment = citlali::cli::configure_citlali_cli_run_environment();
     auto logger = run_environment.logger;
     // set pattern for logger
     //spdlog::set_pattern("[%H:%M:%S %z] [%s] %v");
 
     // start the main process
-    auto exitcode = citlali::cli::load_and_run_successor_development(rc, logger);
+    auto exitcode = beam_v3 ? citlali::cli::run_beam_v3(rc, logger)
+                            : citlali::cli::load_and_run_successor_development(rc, logger);
 
     // re-enable default logger
     citlali::cli::restore_citlali_cli_run_environment(run_environment);
@@ -67,10 +69,17 @@ int main(int argc, char *argv[]) {
                 throw std::invalid_argument("usage: citlali --point CONFIG RTC_PROFILE_DIRECTORY");
             return citlali::cli::native_point::run(argv[2], argv[3]);
         }
+        // An explicit mode only. Never infer a fallback from failed successor validation.
+        const bool beam_v3 = argc >= 2 && std::string(argv[1]) == "--beam-v3";
+        if (beam_v3) {
+            if (argc < 3) throw std::invalid_argument("usage: citlali --beam-v3 CONFIG");
+            for (int i = 1; i < argc; ++i) argv[i] = argv[i + 1];
+            --argc;
+        }
         auto rc = citlali::cli::parse_args(argc, argv);
         SPDLOG_INFO("rc {}", rc.pformat());
         return citlali::cli::run_configured_process(
-            rc, [](const auto &runtime_config) { return run(runtime_config); },
+            rc, [beam_v3](const auto &runtime_config) { return run(runtime_config, beam_v3); },
             std::cout);
     });
 }

@@ -19,11 +19,8 @@ AstRtcScheduleEvaluation evaluate_schedule(const RawTelescopeTrajectory &traject
     const Eigen::VectorXd &times) {
     if((center && !valid_fk5_center(*center)) || !times.size() || !times.array().isFinite().all())
         throw std::invalid_argument("AST RTC schedule or center invalid");
-    const auto &support=offsets.support_times_unix_sec();
     for(Eigen::Index i=0;i<times.size();++i)
-        if((i && times[i]<=times[i-1]) || times[i]<trajectory.support_start_unix_sec() ||
-           times[i]>trajectory.support_end_unix_sec() ||
-           (offsets.source_value_count()==2 && (times[i]<support[0] || times[i]>support[1])))
+        if((i && times[i]<=times[i-1]) || !supports_ast_lookup(trajectory,offsets,times[i]))
             throw std::invalid_argument("AST RTC schedule outside exact telescope/offset support");
     AstRtcScheduleEvaluation out;
     out.frame=center ? AstRtcMapFrame::fk5_tan : AstRtcMapFrame::delta_source_altaz;

@@ -2,6 +2,7 @@
 
 #include <citlali/core/pipeline/timestream_rtc_output_grid.h>
 #include <citlali/core/pipeline/timestream_native_pointing.h>
+#include <cmath>
 #include <optional>
 
 namespace citlali::pipeline {
@@ -14,6 +15,18 @@ struct AstRtcFk5Center {
 };
 
 enum class AstRtcCoordinateCause { available, missing_detector_geometry, outside_telescope_support };
+
+// At the lookup epoch, a constant correction has no additional time bound.
+// Callers may flag unsupported samples before scheduling the supported subset.
+inline bool supports_ast_lookup(const RawTelescopeTrajectory &trajectory,
+                                const NativePointingOffsetModel &offsets,
+                                double unix_sec) {
+    const auto &support = offsets.support_times_unix_sec();
+    return std::isfinite(unix_sec) && unix_sec >= trajectory.support_start_unix_sec() &&
+           unix_sec <= trajectory.support_end_unix_sec() &&
+           (offsets.source_value_count() != 2 ||
+            (unix_sec >= support[0] && unix_sec <= support[1]));
+}
 
 struct AstRtcDetectorGeometry {
     NativeReadoutDetectorBinding detector;

@@ -10,6 +10,7 @@
 #include <citlali/core/pipeline/noise_provenance.h>
 #include <citlali/core/pipeline/observation_output_execution.h>
 #include <citlali/core/pipeline/raw_timestream_provenance_lifecycle.h>
+#include <citlali/core/pipeline/timestream_clock_input.h>
 #include <citlali/core/pipeline/science_map_provenance_serialization.h>
 #include <citlali/core/utils/fits_io.h>
 
@@ -2882,7 +2883,8 @@ void set_raw_trajectory(engine::Telescope &telescope, int direction, double rate
 }
 
 void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_displacement,
-              double lookup_sec = 0., int first_nw0_displacement = -2, int first_nw1_displacement = 3, bool sparse = false) {
+              double lookup_sec = 0., int first_nw0_displacement = -2, int first_nw1_displacement = 3,
+              bool sparse = false, int epoch_shift = 0) {
     SCOPED_TRACE(::testing::Message() << "slew=" << direction << " equal_clocks=" << equal_clocks
                                      << " sample_rate_hz=" << rate_hz);
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -2920,6 +2922,31 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
         unix_times({-period + earlier, earlier, period + earlier, 2.0 * period + earlier}),
         unix_times({-period + later, later, 2.0 * period + later})};
     if (sparse) std::swap(alignment.network_times[0],alignment.network_times[1]);
+    if (epoch_shift) {
+        // Include an extra witness at ingress. Project just the two selected
+        // networks, with the gapped network first in the packet clock list.
+        ASSERT_TRUE(sparse);
+        citlali::pipeline::NativeClockInputs clocks;
+        for (const int nw : {hi, lo, 7}) {
+            const auto &tail = alignment.network_times[nw == hi ? 0 : 1];
+            Eigen::VectorXd axis(5 + tail.size());
+            axis.head(5) = unix_times({-5., -4., -3., -2., -1.});
+            axis.tail(tail.size()) = tail;
+            Eigen::MatrixXi ts = Eigen::MatrixXi::Zero(axis.size(), 6);
+            std::vector<double> arrival;
+            for (Eigen::Index j = 0; j < axis.size(); ++j) {
+                arrival.push_back(axis[j] + .003);
+                if (nw == hi) axis[j] -= epoch_shift;
+                ts(j, 1) = 100 + static_cast<int>(std::floor(axis[j] - epoch));
+            }
+            clocks.evidence.push_back(citlali::pipeline::screen_native_epoch(nw, axis, ts, arrival));
+            clocks.axes.push_back(std::move(axis));
+        }
+        clocks.finish(false);
+        ASSERT_EQ(clocks.evidence[0].applied_sec, epoch_shift);
+        ASSERT_EQ(clocks.evidence[1].applied_sec, 0);
+        for (int j : {0,1}) alignment.network_times[j] = clocks.axes[j].tail(clocks.axes[j].size()-5);
+    }
     // NW1 really lacks its third packet. No masked placeholder in the native files.
     independent_beam::Inputs packet{folder, {}, {}};
     packet.networks[lo] = independent_beam::Network{{{31,lo,0,1,0,0}},1};
@@ -3055,6 +3082,11 @@ TEST(BeamSparseNetwork, ShiftedForwardSparseReorderedClocksAndGap) {
 }
 TEST(BeamSparseNetwork, ShiftedReverseSparseReorderedClocksAndGap) {
     exercise(-1, false, 122.0703125, 23, .016384, 14, 19, true);
+}
+TEST(BeamSparseNetwork, CorrectedEpochThenLookupReachesPixelsOnBothSlews) {
+    for (const int correction : {-1, 1})
+        for (const int slew : {-1, 1})
+            exercise(slew, false, 122.0703125, 23, .016384, 14, 19, true, correction);
 }
 TEST(BeamSparseNetwork, RejectsMissingAndDuplicateClockIds) {
     EXPECT_THROW(independent_beam::beam_clock_slot({9,12}, 10), std::invalid_argument);

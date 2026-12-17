@@ -79,7 +79,10 @@ Eigen::Index Engine::apply_model_protected_ptc_line_audit(
             rtcproc.apply_rtc_line_audit_fixed_notches(ptcdata, fs_hz, audit);
         total_notches += n_fixed;
         if (n_fixed > 0) {
-            max_notches_per_timestream += n_fixed;
+            // The native guard is fixed in samples. Preserve the per-stream
+            // section count for the frequency-dependent guard elsewhere.
+            max_notches_per_timestream += native ? n_fixed :
+                rtcproc.count_rtc_line_audit_fixed_notches(fs_hz, audit);
         }
     }
 

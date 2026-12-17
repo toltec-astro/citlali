@@ -3,6 +3,7 @@
 #include <tula/logging.h>
 #include <citlali/core/engine/telescope.h>
 #include <citlali/core/pipeline/timestream_native_pointing.h>
+#include <citlali/core/pipeline/ast_rtc_coordinates.h>
 
 #include <cmath>
 #include <cstdint>
@@ -130,12 +131,8 @@ public:
         s.unix_sec = utc;
         s.residual_sec = utc - tick;
         s.association = BeamAssociation::outside_pointing;
-        const auto &model = timing.offsets;
-        const auto &limits = model.support_times_unix_sec();
-        const double query = pointing_time(utc);
-        if (!std::isfinite(query) || query < timing.trajectory.support_start_unix_sec() ||
-            query > timing.trajectory.support_end_unix_sec() ||
-            (model.source_value_count() == 2 && (query < limits(0) || query > limits(1)))) return false;
+        if (!citlali::pipeline::supports_ast_lookup(
+                timing.trajectory, timing.offsets, pointing_time(utc))) return false;
         s.association = BeamAssociation::pointed;
         return true;
     }
@@ -155,19 +152,15 @@ public:
             if (slots.empty()) continue;
             Eigen::VectorXd times(slots.size());
             for (std::size_t k = 0; k < slots.size(); ++k) times(k) = pointing_time(samples[slots[k]].unix_sec);
-            engine::Telescope telescope;
-            telescope.tel_data = citlali::pipeline::evaluate_raw_telescope_trajectory_at(timing.trajectory, times);
-            for (const auto *name : {"SourceAz", "SourceEl", "TelAzCor", "TelElCor"}) {
-                if (!telescope.tel_data.contains(name)) throw std::invalid_argument("Incomplete BEAM raw AltAz trajectory");
-            }
-            telescope.calc_tan_altaz();
-            const auto offsets = timing.offsets.evaluate_at(times);
-            const auto &az = telescope.tel_data.at("az_phys");
-            const auto &el = telescope.tel_data.at("alt_phys");
-            const auto actual_az = telescope.tel_data.at("TelAzAct") -
-                                   telescope.tel_data.at("TelAzCor");
-            const auto actual_el = telescope.tel_data.at("TelElAct") -
-                                   telescope.tel_data.at("TelElCor");
+            const auto schedule = citlali::pipeline::evaluate_ast_source_offset_schedule(
+                timing.trajectory, timing.offsets, times);
+            const auto &offsets = schedule.offsets;
+            const auto &az = schedule.telescope.at("az_phys");
+            const auto &el = schedule.telescope.at("alt_phys");
+            const auto actual_az = schedule.telescope.at("TelAzAct") -
+                                   schedule.telescope.at("TelAzCor");
+            // The shared AST schedule already removed TelElCor in radians.
+            const auto &actual_el = schedule.telescope.at("TelElAct");
             for (std::size_t k = 0; k < slots.size(); ++k) {
                 auto &s = samples[slots[k]];
                 s.actual_az_rad = actual_az(k);

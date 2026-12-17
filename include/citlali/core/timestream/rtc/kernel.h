@@ -70,7 +70,7 @@ public:
                                  apt_t &, double, Eigen::DenseBase<Derived> &);
 };
 
-void Kernel::setup(Eigen::Index n_maps) {
+inline void Kernel::setup(Eigen::Index n_maps) {
     // Observation setup rebuilds the effective response inventory. Retaining
     // FITS images from a prior observation would make an otherwise identical
     // response acquire a different bundle identity and could apply stale

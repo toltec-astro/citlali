@@ -59,7 +59,7 @@ inline auto sort_key(const RawObs::DataItem &item) {
 
 } // namespace rawobs_data_item_ordering
 
-void RawObs::collect_data_items() {
+inline void RawObs::collect_data_items() {
     m_data_items.clear();
     std::vector<DataItem> data_items{};
     auto node_data_items = this->config().get_node("data_items");
@@ -128,7 +128,7 @@ void RawObs::collect_data_items() {
 
 // collect cal items impl
 
-void RawObs::collect_cal_items() {
+inline void RawObs::collect_cal_items() {
     m_cal_items.clear();
     std::vector<CalItem> cal_items{};
     auto node_cal_items = this->config().get_node("cal_items");
