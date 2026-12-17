@@ -1,3 +1,14 @@
+## BEAM development baseline — 2026-12-17
+
+Grant adopted [guarded N+4 for detector BEAM](BEAM_PCA_2026-12-17.md)
+at `2f4b2b5a89b343aa7ae28d68a9d8add508c99103` after Unity job 3299724.
+Leave `BEAM_PCA_BENCHMARK` unset in ordinary runs. At rank three with
+at least 64 active detectors, request seven and remove three. Retain the
+full solver for smaller groups, other ranks and failed numerical checks.
+The separate protection and weighting trials keep their frozen full-solve
+control. Their scientific choices remain open. This decision covers BEAM
+development only.
+
 ## Shared processing development candidate — 2026-12-17
 
 [Shared PCA, source disks and FRUIT](SHARED_PROCESSING_2026-12-17.md)
