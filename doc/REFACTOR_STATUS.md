@@ -1,3 +1,31 @@
+## POINT development baseline — 2026-12-16
+
+Grant adopted the **200-iteration ceiling for ordinary weighted POINT
+cleaning** at `2a28e2bbef3056b42b9c13af2df65bcb4917a230`. This is a
+POINT development decision on the standalone branch. The
+[configured POINT guide](CONFIGURED_POINT_PIPELINE.md#weighted-point-cleaning)
+records the scope and the unchanged stopping rules.
+
+Unity job 3280744 passed both phase and moving-pointing tests and all
+19 inverse-noise tests. With the original matched APT and input selection
+for 144176, the replay matched the survey's native times, calibrated values,
+causes and sample slots on all 11 networks. At M0, scan 4, NW11 converged
+at 147 and mapped 130,084 samples across the window. NW12 exhausted 200
+iterations and received zero weight in that window. POINT completed M9
+and TolProj read the published three-band astrometry table. Separations
+from the archive were 0.67, 0.14 and 1.11 arcsec in wavelength order.
+Replay summary SHA-256 is
+`5f878b8ab9d9340111599872a18b0bdacf6c15b390039f74bc01934d90306f02`.
+
+Preserve the heterogeneous evidence. Of 72 pointings on `0d0eed9c3`,
+67 passed directly and 130336 and 130338 passed saved-product assessment
+with the separate survey reader at `e4405d60e`. The 144176 replay adds
+one usable table, for 70 total. Only 144176 was replayed with the higher
+ceiling. The 148717 and 148719 failures precede cleaning at CAL. Require
+the separate Unity registration receipt before counting 144176 in a live
+TolProj project. No campaign-wide BEAM or production qualification follows
+from these checks.
+
 ## Standalone configured POINT — 2026-12-16
 
 The [six-worker Mac comparison](../tests/point_native/STANDALONE.md)

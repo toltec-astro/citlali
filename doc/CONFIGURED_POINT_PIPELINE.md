@@ -3,8 +3,27 @@
 For the three-band weighted v2 development recipe, see the
 [standalone C++ entry point](../tests/point_native/STANDALONE.md).
 It takes the resolved configuration and pinned RTC profile directory.
-The project launcher described below remains the comparison route pending
-the external launch and downstream reader checks in ADR 0024.
+The project launcher described below remains the comparison route.
+See the [POINT baseline and Unity evidence](REFACTOR_STATUS.md#point-development-baseline--2026-12-16)
+for the native development path.
+
+## Weighted POINT cleaning
+
+For ordinary weighted POINT with per-band window support, allow up to
+**200 alternating least-squares updates per network segment per map pass**.
+Stop as soon as the existing convergence test succeeds. Retain the rank,
+objective tolerance, sample exclusions, 33% support safeguard, local
+network exclusion policy and FRUIT budget. Keep unconverged solutions
+out of the map. Read `iteration_limit`, `iterations`, `converged` and
+`stopping_reason` together in the segment receipt.
+
+This limit belongs to the ordinary POINT request in
+[`point_weighted_execution.h`](../src/citlali/cli/point_weighted_execution.h).
+SCIENCE, BEAM, comparison, injection and single-network trials keep
+their prior settings. M9 means the requested nine feedback applications
+finished. It makes no claim about map convergence.
+
+## Earlier pilot
 
 The `citlali-point-v1` pilot connects TolTECA's prepared, merged YAML to the
 existing native RTC → CAL → PTC → MAP components. It processes one configured
