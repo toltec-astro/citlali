@@ -779,6 +779,9 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                 const auto identity="sha256:"+request_sha+":network="+std::to_string(s.network)+":segment="+std::to_string(segment_index);
                 const auto residual=FruitResidual::subtract(identity+":CAL-minus-model",original,eligible,std::move(operand),std::move(model_supported));
                 PtcSolverRequest solver;solver.rank=rank;
+                // Ordinary POINT windows can need more than 100 ALS updates.
+                // Keep the shared solver defaults for SCIENCE and controls.
+                if (point_overlap) solver.iteration_limit=200;
                 auto result=inverse_noise_fruit(residual,source_free,solver,identity,weighting,
                     window_support ? PointWindowSupport::per_band_33_percent_v1 : PointWindowSupport::historical,
                     point_overlap ? std::span<const int>(s.channels) : std::span<const int>{});
@@ -795,6 +798,10 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     evidence["recovery_parent_sha256"]=parent_hash.finish();
                 }
                 evidence["rank"]=solver.rank;evidence["converged"]=noise.fit.converged;evidence["stopping_reason"]=noise.fit.stopping_reason;evidence["retained_samples"]=q->retained();
+                if (point_overlap) {
+                    evidence["iteration_limit"]=solver.iteration_limit;
+                    evidence["iterations"]=noise.fit.iterations;
+                }
                 std::size_t unavailable=0;double lowest=INFINITY,highest=0;
                 for(std::size_t d=0;d<cols;++d) {
                     records.push_back({s.detectors[d],noise.detectors[d]});const auto &nd=noise.detectors[d];
