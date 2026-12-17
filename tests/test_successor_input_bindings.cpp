@@ -1,3 +1,4 @@
+#include <citlali/core/pipeline/native_timing_io.h>
 #include <citlali/core/pipeline/timestream_clock_input.h>
 #include "successor_input_bindings.h"
 #include <citlali/core/utils/sha256.h>
@@ -164,6 +165,19 @@ TEST(SuccessorInputBindings, TimestampSliceUsesFirstRepeatedHeaderValues) {
     double fpga = 0.0, sample = 0.0;
     std::int64_t accumulation = 0;
     const auto slice = inputs::read_timestamp_slice(path, 1, 2, fpga, sample, accumulation);
+    netCDF::NcFile file(path.string(), netCDF::NcFile::read);
+    const auto whole = citlali::pipeline::read_native_timestamps(file);
+    ASSERT_EQ(whole.rows(), 3);
+    ASSERT_EQ(whole.cols(), 6);
+    EXPECT_TRUE((whole.bottomRows(2).array() == slice.array()).all());
+    const auto rates = citlali::pipeline::read_native_clock_rates(file);
+    EXPECT_DOUBLE_EQ(rates.sample_hz, sample);
+    EXPECT_DOUBLE_EQ(rates.fpga_hz, fpga);
+    for (const auto range : {citlali::pipeline::NativeRowRange{-1, 1},
+                             citlali::pipeline::NativeRowRange{0, -1},
+                             citlali::pipeline::NativeRowRange{2, 2},
+                             citlali::pipeline::NativeRowRange{2, std::numeric_limits<std::int64_t>::max()}})
+        EXPECT_THROW(citlali::pipeline::read_native_timestamps(file, range), std::runtime_error);
     EXPECT_DOUBLE_EQ(fpga, 256000000.0);
     EXPECT_DOUBLE_EQ(sample, 122.0);
     EXPECT_EQ(accumulation, 524288);

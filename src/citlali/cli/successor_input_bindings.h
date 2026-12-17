@@ -4,6 +4,7 @@
 // acceptance tooling. YAML/NetCDF/Tune files end at these concrete products;
 // scientific admission remains with the existing typed pipeline owners.
 #include <citlali/core/pipeline/ast_scan_motion.h>
+#include <citlali/core/pipeline/native_timing_io.h>
 #include <citlali/core/pipeline/canonical_apt_detector_relation_v2.h>
 #include <citlali/core/pipeline/timestream_native_paired_readout.h>
 #include <netcdf>
@@ -46,25 +47,7 @@ enum class NativeEventTimeRole : std::uint8_t {
     integration_end,
 };
 
-template <class T>
-T read_netcdf_scalar(netCDF::NcFile &file, const std::string &name) {
-    const auto variable = file.getVar(name);
-    require(!variable.isNull(), "missing NetCDF scalar " + name);
-    T result{};
-    const auto dimensions = variable.getDims();
-    if (dimensions.empty()) {
-        variable.getVar(&result);
-    } else {
-        // Instrument headers may repeat a scalar. The established convention
-        // is to use the first value, even when later values differ. A whole-
-        // variable read would overflow the single-value destination.
-        for (const auto &dimension : dimensions) {
-            require(dimension.getSize() > 0, "empty NetCDF scalar " + name);
-        }
-        variable.getVar(std::vector<std::size_t>(dimensions.size(), 0), &result);
-    }
-    return result;
-}
+using pipeline::read_netcdf_scalar;
 
 struct TelescopeInput {
     std::shared_ptr<const pipeline::AstScanMotionSource> source;

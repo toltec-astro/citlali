@@ -55,6 +55,10 @@ feedback experiment is outside this candidate.
 
 ## Who owns each operation
 
+* `native_timing_io.h` reads scalar and repeated clock headers, rates
+  and native time words in occurrence order. Both full observations and
+  bounded slices use the same row-major loader. A negative or out-of-range
+  request fails before allocation. Preserve the first-value convention.
 * For fresh observations, `NativeClockInputs` screens the receiver axis,
   reconciles whole seconds with two aligned witnesses and records each
   network before deriving overlap. Preserve gaps, recording identities and

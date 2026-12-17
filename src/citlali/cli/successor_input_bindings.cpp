@@ -289,25 +289,12 @@ read_timestamp_slice(const fs::path &path, std::int64_t first_row,
                      double &sample_frequency_hz,
                      std::int64_t &accumulation_length) {
     netCDF::NcFile file(path.string(), netCDF::NcFile::read);
-    fpga_frequency_hz =
-        read_netcdf_scalar<double>(file, "Header.Toltec.FpgaFreq");
-    sample_frequency_hz =
-        read_netcdf_scalar<double>(file, "Header.Toltec.SampleFreq");
+    const auto rates = pipeline::read_native_clock_rates(file);
+    fpga_frequency_hz = rates.fpga_hz;
+    sample_frequency_hz = rates.sample_hz;
     accumulation_length =
         read_netcdf_scalar<int>(file, "Header.Toltec.AccumLen");
-    const auto variable = file.getVar("Data.Toltec.Ts");
-    require(!variable.isNull() && variable.getDimCount() == 2 &&
-                variable.getDim(1).getSize() == 6,
-            "Data.Toltec.Ts must have shape (time, 6)");
-    require(first_row + row_count <=
-                static_cast<std::int64_t>(variable.getDim(0).getSize()),
-            "requested native slice exceeds raw timing support");
-    Eigen::Matrix<int, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
-        timestamps(row_count, 6);
-    variable.getVar(
-        {static_cast<std::size_t>(first_row), 0},
-        {static_cast<std::size_t>(row_count), 6}, timestamps.data());
-    return timestamps;
+    return pipeline::read_native_timestamps(file, pipeline::NativeRowRange{first_row, row_count});
 }
 
 std::vector<pipeline::NativeReadoutDetectorBinding> detector_axis(

@@ -11,6 +11,7 @@ class Beammap;
 
 #include <citlali/core/pipeline/timestream_alignment_helpers.h>
 #include <citlali/core/pipeline/timestream_clock_input.h>
+#include <citlali/core/pipeline/native_timing_io.h>
 #include <citlali/core/pipeline/timestream_alignment_state.h>
 #include <citlali/core/pipeline/observation_setup_validation.h>
 
@@ -44,27 +45,12 @@ void TimeOrderedDataProc<EngineType>::align_timestreams(const RawObs &rawobs) {
             // load data file
             NcFile fo(data_item.filepath(), NcFile::read);
 
-            // get roach index for offsets
-            int roach_index;
-            fo.getVar("Header.Toltec.RoachIndex").getVar(&roach_index);
-
-            // get sample rate
-            double fsmp_roach;
-            fo.getVar("Header.Toltec.SampleFreq").getVar(&fsmp_roach);
-
+            const auto roach_index = citlali::pipeline::read_netcdf_scalar<int>(
+                fo, "Header.Toltec.RoachIndex");
+            const auto rates = citlali::pipeline::read_native_clock_rates(fo);
             fsmp = citlali::pipeline::reconcile_sample_rate_hz(
-                fsmp, fsmp_roach, roach_index);
-
-            // get dimensions for time matrix
-            Eigen::Index n_pts = fo.getVar("Data.Toltec.Ts").getDim(0).getSize();
-            Eigen::Index n_time = fo.getVar("Data.Toltec.Ts").getDim(1).getSize();
-
-            // get time matrix
-            Eigen::MatrixXi ts(n_time,n_pts);
-            fo.getVar("Data.Toltec.Ts").getVar(ts.data());
-
-            // transpose due to row-major order
-            ts.transposeInPlace();
+                fsmp, rates.sample_hz, roach_index);
+            const auto ts = citlali::pipeline::read_native_timestamps(fo);
 
             // find gaps
             int gaps = citlali::pipeline::count_packet_counter_gaps(ts);
@@ -74,11 +60,7 @@ void TimeOrderedDataProc<EngineType>::align_timestreams(const RawObs &rawobs) {
                 engine().alignment.gaps["Toltec" + std::to_string(roach_index)] = gaps;
             }
 
-            // get fpga frequency
-            double fpga_freq;
-            fo.getVar("Header.Toltec.FpgaFreq").getVar(&fpga_freq);
-
-            clocks.add(fo, roach_index, ts, fpga_freq,
+            clocks.add(fo, roach_index, ts, rates.fpga_hz,
                        engine().interface_sync.offsets[
                            "toltec"+std::to_string(roach_index)]);
 
@@ -236,7 +218,6 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
     std::vector<Eigen::Index> nw_ids(kids_data.size(), -1);
 
     // loop through networks and build time vectors
-    double f_smp_roach = -1.0;
     double fsmp_ref = -1.0;
     for (Eigen::Index i = 0; i < static_cast<Eigen::Index>(kids_data.size());
          ++i) {
@@ -246,14 +227,13 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
             NcFile fo(data_item.filepath(), NcFile::read);
 
             // get roach index for offsets
-            int roach_index;
-            fo.getVar("Header.Toltec.RoachIndex").getVar(&roach_index);
+            const auto roach_index = citlali::pipeline::read_netcdf_scalar<int>(
+                fo, "Header.Toltec.RoachIndex");
             nw_ids[i] = roach_index;
             if constexpr (std::is_same_v<EngineType, ::Beammap>) {
-                int obs, sub, scan;
-                fo.getVar("Header.Toltec.ObsNum").getVar(&obs);
-                fo.getVar("Header.Toltec.SubObsNum").getVar(&sub);
-                fo.getVar("Header.Toltec.ScanNum").getVar(&scan);
+                const int obs = citlali::pipeline::read_netcdf_scalar<int>(fo, "Header.Toltec.ObsNum");
+                const int sub = citlali::pipeline::read_netcdf_scalar<int>(fo, "Header.Toltec.SubObsNum");
+                const int scan = citlali::pipeline::read_netcdf_scalar<int>(fo, "Header.Toltec.ScanNum");
                 citlali::pipeline::NativeObservationScope scope{obs, sub, scan};
                 if (beam_scope && *beam_scope != scope)
                     throw std::invalid_argument("BEAM raw files belong to different acquisitions");
@@ -261,21 +241,10 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
             }
 
             // get roach sample rate and ensure it is consistent across networks
-            fo.getVar("Header.Toltec.SampleFreq").getVar(&f_smp_roach);
+            const auto rates = citlali::pipeline::read_native_clock_rates(fo);
             fsmp_ref = citlali::pipeline::reconcile_sample_rate_hz(
-                fsmp_ref, f_smp_roach, roach_index);
-
-            // get dimensions for time matrix
-            Eigen::Index n_pts = fo.getVar("Data.Toltec.Ts").getDim(0).getSize();
-            Eigen::Index n_times = fo.getVar("Data.Toltec.Ts").getDim(1).getSize();
-
-            // get time matrix
-            Eigen::Matrix<int, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> ts(n_pts, n_times);
-            fo.getVar("Data.Toltec.Ts").getVar(ts.data());
-
-            // get fpga frequency
-            double fpga_freq;
-            fo.getVar("Header.Toltec.FpgaFreq").getVar(&fpga_freq);
+                fsmp_ref, rates.sample_hz, roach_index);
+            const auto ts = citlali::pipeline::read_native_timestamps(fo);
 
             // find gaps
             int gaps = citlali::pipeline::count_packet_counter_gaps(ts);
@@ -285,7 +254,7 @@ void TimeOrderedDataProc<EngineType>::align_timestreams_gaps(const RawObs &rawob
                 engine().alignment.gaps["Toltec" + std::to_string(roach_index)] = gaps;
             }
 
-            clocks.add(fo, roach_index, ts, fpga_freq,
+            clocks.add(fo, roach_index, ts, rates.fpga_hz,
                        engine().interface_sync.offsets[
                            "toltec"+std::to_string(roach_index)]);
 

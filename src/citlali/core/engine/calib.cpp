@@ -1,6 +1,7 @@
 #include <citlali/core/utils/constants.h>
 #include <citlali/core/utils/utils.h>
 #include <citlali/core/engine/calib.h>
+#include <citlali/core/pipeline/native_timing_io.h>
 #include <citlali/core/error/error.h>
 #include <citlali/core/pipeline/canonical_apt_bundle_v2.h>
 #include <citlali/core/utils/sha256.h>
@@ -253,9 +254,7 @@ void Calib::load_legacy_apt_in_place(
 
     for (const auto &raw_filename : raw_filenames) {
         netCDF::NcFile file(raw_filename, netCDF::NcFile::read);
-        int roach_index;
-        file.getVar("Header.Toltec.RoachIndex").getVar(&roach_index);
-        (void)roach_index;
+        (void)citlali::pipeline::read_netcdf_scalar<int>(file, "Header.Toltec.RoachIndex");
         file.close();
     }
 
@@ -355,7 +354,7 @@ void Calib::get_hwpr(const std::string &filepath, bool sim_obs) {
         }
 
         // check if hwpr is enabled
-        fo.getVar(hwpr_install_v).getVar(&run_hwpr);
+        run_hwpr = citlali::pipeline::read_netcdf_scalar<int>(fo, hwpr_install_v) != 0;
 
         // if not enabled or running
         if (run_hwpr) {
@@ -380,7 +379,7 @@ void Calib::get_hwpr(const std::string &filepath, bool sim_obs) {
                 fo.getVar("Data.Hwp.Uts").getVar(hwpr_recvt.data());
 
                 // fpga frequency
-                fo.getVar("Header.Toltec.FpgaFreq").getVar(&hwpr_fpga_freq);
+                hwpr_fpga_freq = citlali::pipeline::read_netcdf_scalar<double>(fo, "Header.Toltec.FpgaFreq");
             }
         }
 

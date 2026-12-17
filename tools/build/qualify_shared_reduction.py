@@ -28,6 +28,8 @@ CASES = {
         "NativeEpoch.RejectsInconsistentEvidenceAndRespectsExplicitOffsets",
     ),
     "citlali_successor_input_bindings_test": (
+        "SuccessorInputBindings.TimestampSliceUsesFirstRepeatedHeaderValues",
+        "SuccessorInputBindings.NetcdfFirstValueRejectsEmptyAndMissingHeaders",
         "SuccessorInputBindings.NativeEpochUsesReceiveAxisBeforeOverlap",
         "SuccessorInputBindings.NativeEpochIgnoresMissingOrUnrelatedReceiveAxis",
     ),
