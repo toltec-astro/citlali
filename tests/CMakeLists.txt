@@ -639,6 +639,10 @@ if(TARGET citlali_cli)
         COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/test_successor_default_cli.py"
             --cli "$<TARGET_FILE:citlali_cli>")
+    add_test(NAME citlali::shared_reduction_cli
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_LIST_DIR}/test_shared_reduction.py"
+            "$<TARGET_FILE:citlali_cli>")
 endif()
 
 add_executable(citlali_ptc_numerics_test EXCLUDE_FROM_ALL

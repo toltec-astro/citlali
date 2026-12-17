@@ -1,3 +1,12 @@
+## Shared reduction development candidate — 2026-12-16
+
+The [shared executable work order](SHARED_REDUCTION_2026-12-16.md) brings
+the native V3 BEAM entry point onto the standalone POINT and SCIENCE M0
+checkout. Test the three modes from one incrementally built CLI. Bind its
+revision, executable hash and cross-mode test results in the launch packet.
+Saved pointing tables retain their own original provenance. This candidate
+does not replace any qualified Unity build or approve new reductions.
+
 ## POINT development baseline — 2026-12-16
 
 Grant adopted the **200-iteration ceiling for ordinary weighted POINT
