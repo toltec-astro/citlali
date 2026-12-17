@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <citlali/core/pipeline/timestream_ptc_numerics.h>
 #include <cmath>
 #include <chrono>
 #include <complex>
@@ -732,6 +733,18 @@ inline void PTCProc::finalize_weight_validation_iteration(int iter) {
 void PTCProc::subtract_mean(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in,
                             const Eigen::Matrix<bool, Eigen::Dynamic, Eigen::Dynamic> *flags_override) {
     const auto &flags_ref = flags_override ? *flags_override : in.flags.data;
+    if(in.beam_native_support) {
+        auto center=[&](Eigen::MatrixXd &x) {
+            for(Eigen::Index d=0;d<x.cols();++d) {
+                const auto mean=citlali::pipeline::ptc_column_mean(x,d,
+                    [&](Eigen::Index t){return !flags_ref(t,d);});
+                x.col(d).array()-=mean;
+            }
+        };
+        center(in.scans.data);
+        if(in.kernel.data.size())center(in.kernel.data);
+        return;
+    }
     // Cast flags to a finite-good mask. Select rather than multiply below so
     // a non-finite flagged payload cannot enter the detector mean.
     auto f = (flags_ref.derived().array().cast <double> ().array() - 1).abs();
@@ -774,10 +787,14 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
 
     in.require_bound_beam_support(calib.apt);
     if (in.beam_native_support && run_clean) {
-        for (const auto &group : cleaner.grouping) {
-            const auto name = Cleaner::normalize_group_name(group);
-            if (!Cleaner::is_corr_nw_clean_group(name) &&
-                !citlali::config::is_network_map_grouping(name))
+        if(cleaner.grouping.empty() || cleaner.null_model.enabled ||
+           cleaner.marchenko_pastur.enabled || cleaner.adaptive_selector.enabled ||
+           cleaner.stddev_limit>0 || cleaner.n_calc>0)
+            throw std::logic_error("Native BEAM requires fixed-rank shared PCA");
+        for(const auto &group:cleaner.grouping) {
+            const auto name=Cleaner::normalize_group_name(group);
+            if(!Cleaner::is_corr_nw_clean_group(name) &&
+               !citlali::config::is_network_map_grouping(name))
                 throw std::logic_error("BEAM native PCA requires groups within a readout network");
         }
     }
@@ -988,6 +1005,23 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                                 continue;
                             }
 
+                            if(in.beam_native_support) {
+                                const auto cut=cleaner_local.n_eig_to_cut.at(arr_index)(indx);
+                                const auto result=citlali::pipeline::ptc_detector_group(
+                                    in_scans_sub,flags_sub,apt_flags_sub,cut,
+                                    in.kernel.data.size() ? extract_scans_cols(
+                                        in.kernel.data.middleCols(start_index,n_dets),cols) : Eigen::MatrixXd{});
+                                scatter_cols(out_scans_block,result.signal,cols);
+                                if(result.response.size()) {
+                                    auto block=out.kernel.data.middleCols(start_index,n_dets);
+                                    scatter_cols(block,result.response,cols);
+                                }
+                                pca_realizations.push_back(PCARealizationSummary{
+                                    effective_group,gidx,arr_index,cut,result.basis.cols(),-1,
+                                    ptc_realization_matrix_digest(result.eigenvalues),
+                                    ptc_realization_matrix_digest(result.basis)});
+                                continue;
+                            }
                             auto [evals, evecs] = cleaner_local.calc_eig_values<timestream::Cleaner::SpectraBackend>(
                                 in_scans_sub, flags_sub, apt_flags_sub, cleaner_local.n_eig_to_cut[arr_index](indx));
                             Eigen::Index forced_limit_index = get_forced_limit_index_safe(
@@ -1096,6 +1130,20 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                 if ((apt_flags.array()==0).any()) {
                     logger->info("cleaning {} {}", effective_group, key);
                     const Eigen::Index baseline_k = cleaner_local.n_eig_to_cut[arr_index](indx);
+                    if(in.beam_native_support) {
+                        Eigen::MatrixXd kernel;
+                        if(in.kernel.data.size())kernel=in.kernel.data.middleCols(start_index,n_dets);
+                        const auto result=citlali::pipeline::ptc_detector_group(
+                            in_scans_block,masked_flags,apt_flags,baseline_k,std::move(kernel));
+                        out_scans_block=result.signal;
+                        if(result.response.size())
+                            out.kernel.data.middleCols(start_index,n_dets)=result.response;
+                        pca_realizations.push_back(PCARealizationSummary{
+                            effective_group,key,arr_index,baseline_k,result.basis.cols(),-1,
+                            ptc_realization_matrix_digest(result.eigenvalues),
+                            ptc_realization_matrix_digest(result.basis)});
+                        continue;
+                    }
                     Eigen::Index solve_n_eig = baseline_k;
                     if (adaptive_selector_for_group) {
                         auto candidate_ks = cleaner_local.adaptive_selector_candidate_cuts(
@@ -2435,8 +2483,6 @@ void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_typ
             fruit_loops_source_valid.size() > 0 &&
             fruit_loops_source_lat.size() == fruit_loops_source_valid.size() &&
             fruit_loops_source_lon.size() == fruit_loops_source_valid.size();
-        const double source_mask_radius_rad = source_mask_radius_arcsec * ASEC_TO_RAD;
-
         if (use_source_weight_mask) {
             logger->info("calculating full weights with source mask (radius {:.3f} arcsec) for scan {}",
                          source_mask_radius_arcsec, scan_index_1based);
@@ -2457,22 +2503,16 @@ void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_typ
                 const Eigen::Index map = i < in.map_indices.data.size() ? in.map_indices.data(i) : -1;
                 const bool feedback = use_source_weight_mask && map >= 0 &&
                     map < fruit_loops_source_valid.size() && fruit_loops_source_valid(map);
-                const auto fixed_az = apt.find(independent_beam::center_az);
-                const auto fixed_el = apt.find(independent_beam::center_el);
-                const bool fixed = fixed_az != apt.end() && fixed_el != apt.end() &&
-                    std::isfinite(fixed_az->second(i)) && std::isfinite(fixed_el->second(i));
-                if (feedback || fixed) {
+                std::optional<citlali::pipeline::SourceCenter> current;
+                if(feedback)current=citlali::pipeline::SourceCenter{
+                    fruit_loops_source_lon(map),fruit_loops_source_lat(map)};
+                const auto disks=detector_disks(apt,i,source_mask_radius_arcsec,current);
+                if (disks.active()) {
                     Eigen::Matrix<bool, Eigen::Dynamic, 1> weight_flags = base_flags;
                     auto [lat, lon] = engine_utils::detector_sample_pointing(
                         in, apt, i, telescope.pixel_axes, active_map_grouping);
-                    const double cx = fixed ? fixed_az->second(i)*ASEC_TO_RAD : 0.0;
-                    const double cy = fixed ? fixed_el->second(i)*ASEC_TO_RAD : 0.0;
-                    for (Eigen::Index j = 0; j < weight_flags.size(); ++j) {
-                        if ((feedback && std::hypot(lon(j) - fruit_loops_source_lon(map),
-                                                    lat(j) - fruit_loops_source_lat(map)) < source_mask_radius_rad)
-                            || (fixed && std::hypot(lon(j)-cx,lat(j)-cy) < source_mask_radius_rad))
-                            weight_flags(j) = true;
-                    }
+                    for(Eigen::Index j=0;j<weight_flags.size();++j)
+                        if(!disks.source_free(lon(j),lat(j)))weight_flags(j)=true;
                     det_std_dev = engine_utils::calc_std_dev(scans, weight_flags);
                 } else {
                     det_std_dev = engine_utils::calc_std_dev(scans, base_flags);
@@ -2564,13 +2604,10 @@ void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_typ
                         in, apt, i, telescope.pixel_axes, active_map_grouping);
                     const double source_lat = fruit_loops_source_lat(map_index);
                     const double source_lon = fruit_loops_source_lon(map_index);
-                    for (Eigen::Index j = 0; j < weight_flags.size(); ++j) {
-                        const double dlat = lat(j) - source_lat;
-                        const double dlon = lon(j) - source_lon;
-                        if (std::sqrt(dlat * dlat + dlon * dlon) < source_mask_radius_rad) {
-                            weight_flags(j) = 1;
-                        }
-                    }
+                    const auto disks=citlali::pipeline::SourceDisks::tangent_radians(
+                        source_mask_radius_rad,citlali::pipeline::SourceCenter{source_lon,source_lat});
+                    for(Eigen::Index j=0;j<weight_flags.size();++j)
+                        if(!disks.source_free(lon(j),lat(j)))weight_flags(j)=true;
                     det_std_dev = engine_utils::calc_std_dev(scans, weight_flags);
                 }
                 else {
@@ -4366,14 +4403,10 @@ void PTCProc::append_diag_to_netcdf(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in
                     double source_lon = 0.0;
                     resolve_mask_center_rad(in, calib, active_map_grouping, det_index,
                                             source_lat, source_lon);
-                    const double radius_rad = mask_radius_arcsec * ASEC_TO_RAD;
-                    for (Eigen::Index sample = 0; sample < masked_flags.size(); ++sample) {
-                        const double dlat = lat(sample) - source_lat;
-                        const double dlon = lon(sample) - source_lon;
-                        if (std::sqrt(dlat * dlat + dlon * dlon) < radius_rad) {
-                            masked_flags(sample) = true;
-                        }
-                    }
+                    const auto disks=citlali::pipeline::SourceDisks::tangent_radians(
+                        mask_radius_arcsec*ASEC_TO_RAD,citlali::pipeline::SourceCenter{source_lon,source_lat});
+                    for(Eigen::Index sample=0;sample<masked_flags.size();++sample)
+                        if(!disks.source_free(lon(sample),lat(sample)))masked_flags(sample)=true;
                     flags = masked_flags;
                 }
 

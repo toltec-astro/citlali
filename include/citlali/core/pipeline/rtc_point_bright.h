@@ -1,4 +1,5 @@
 #pragma once
+#include <citlali/core/pipeline/source_disks.h>
 #include <citlali/core/pipeline/ast_rtc_coordinates.h>
 #include <citlali/core/pipeline/rtc_point_bright_plan.h>
 #include <algorithm>
@@ -36,7 +37,10 @@ inline Schedule schedule(const RawTelescopeTrajectory &trajectory,const NativePo
 }
 
 struct Sample { double time, az, el, x, r; }; // UTC seconds, arcsec relative to target, native x and r
-inline bool inside(const Sample &p,double radius) { return std::hypot(p.az,p.el)<=radius; }
+inline bool inside(const Sample &p,double radius) {
+    return std::isfinite(p.az) && std::isfinite(p.el) &&
+           !SourceDisks::tangent_arcseconds(radius).source_free(p.az,p.el);
+}
 
 // Compare the measured pulse against a beam carried along the observed
 // two-dimensional path. Endpoints estimate a local linear background.

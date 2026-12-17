@@ -1,5 +1,6 @@
 #pragma once
 #include "citlali/core/point/feedback.h"
+#include <citlali/core/pipeline/fruit_pass.h>
 #include <array>
 #include <stdexcept>
 #include <string>
@@ -33,8 +34,9 @@ LoopResult run_fruit(const std::string &observation, const std::string &health, 
     const std::array<std::string, 3> bands{"a1100", "a1400", "a2000"};
     PointSources previous;
     std::array<std::array<double, 7>, 3> geometry{};
-    for (int cycle = 0;; ++cycle) {
-        PointMaps maps = pass(cycle, cycle ? &std::as_const(previous) : nullptr);
+    for (auto step = pipeline::FruitPass::from_feedback_count(0, budget);; step = step.next()) {
+        const int cycle = static_cast<int>(step.index());
+        PointMaps maps = pass(cycle, step.uses_previous() ? &std::as_const(previous) : nullptr);
         for (size_t k = 0; k < 3; ++k) {
             const auto &id = maps[k].id;
             const auto &m = maps[k].image;
@@ -48,7 +50,7 @@ LoopResult run_fruit(const std::string &observation, const std::string &health, 
                 id.map_sha256.find_first_not_of("0123456789abcdef") != std::string::npos)
                 throw std::invalid_argument("POINT loop identity or geometry changed");
         }
-        if (cycle == budget)
+        if (step.terminal())
             return {cycle, budget ? "fixed_budget_completed" : "feedback_disabled",
                     std::move(maps)};
         bool ready = true;

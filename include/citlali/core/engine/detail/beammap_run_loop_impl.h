@@ -8,6 +8,7 @@
 #include <citlali/core/engine/detail/beammap_fit_stage_impl.h>
 #include <citlali/core/pipeline/beammap_provenance_lifecycle.h>
 #include <citlali/core/pipeline/noise_execution_plan.h>
+#include <citlali/core/pipeline/fruit_pass.h>
 #include <citlali/core/pipeline/output_policy.h>
 #include <citlali/core/pipeline/reduction_config_accessors.h>
 
@@ -88,18 +89,13 @@ bool Beammap::advance_beammap_iteration_state(
 
     // Observe the terminal pair before incrementing the counter or updating
     // previous-fit state. This never changes convergence/freezing decisions.
-    if (current_iter + 1 >= static_cast<Eigen::Index>(
-            citlali::pipeline::beammap_config(*this).iteration.max_iterations)) {
-        write_beammap_terminal_convergence_diagnostic();
-    }
+    const auto step = citlali::pipeline::FruitPass::from_map_count(current_iter,
+        citlali::pipeline::beammap_config(*this).iteration.max_iterations);
+    if (step.terminal())write_beammap_terminal_convergence_diagnostic();
 
-    // increment loop iteration (legacy decision order intentionally retained)
-    current_iter++;
-
-    if (current_iter <
-        static_cast<Eigen::Index>(
-            citlali::pipeline::beammap_config(*this)
-                .iteration.max_iterations)) {
+    // The legacy completed-count field is also used in terminal receipts.
+    current_iter = step.terminal() ? step.index()+1 : step.next().index();
+    if (!step.terminal()) {
         // check if all detectors are converged
         if ((converged.array() == true).all()) {
             logger->info("all maps converged");

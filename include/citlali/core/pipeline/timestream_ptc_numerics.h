@@ -1,6 +1,8 @@
 #pragma once
 #include <Eigen/Core>
 #include <cstdint>
+#include <cmath>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -8,11 +10,31 @@ namespace citlali::pipeline {
 using PtcMatrix = Eigen::Matrix<double,Eigen::Dynamic,Eigen::Dynamic,Eigen::RowMajor>;
 using PtcMask = Eigen::Array<std::uint8_t,Eigen::Dynamic,Eigen::Dynamic,Eigen::RowMajor>;
 enum class PtcMethod { observed_als, pairwise_covariance, masked_covariance_count };
+// Observed least squares fits coefficients on available rows of the basis.
+// Orthogonal projection omits protected samples from both sides of V V^T.
+// It retains the detector-map convention of zero off-diagonal covariance
+// when two otherwise usable channels have no measured pair covariance.
+enum class PtcProjection { observed_least_squares, masked_orthogonal };
 struct PtcSolverRequest {
     PtcMethod method=PtcMethod::observed_als;
     int rank=0, iteration_limit=100;
     double relative_objective_tolerance=1e-5, relative_rank_tolerance=1e-10;
+    PtcProjection projection=PtcProjection::observed_least_squares;
 };
+// Shared source-free column mean in the supplied signal units. Invalid
+// storage is never read and an empty column has zero subtraction.
+template<class Values, class Permitted>
+double ptc_column_mean(const Values &values, Eigen::Index d, Permitted use) {
+    long double sum=0;
+    Eigen::Index count=0;
+    for(Eigen::Index t=0;t<values.rows();++t) if(use(t)) {
+        if(!std::isfinite(values(t,d)))
+            throw std::invalid_argument("PTC admitted CAL value is nonfinite");
+        sum+=values(t,d);
+        ++count;
+    }
+    return count ? static_cast<double>(sum/count) : 0.;
+}
 struct PtcPattern { std::vector<Eigen::Index> entries, occurrences; };
 // Prepared once per exact group/segment. Zero storage outside the mask is an
 // arithmetic sentinel, never an observed value or a contribution to the fit.
@@ -23,9 +45,13 @@ struct PtcPrepared {
     std::vector<PtcPattern> time_patterns, detector_patterns;
     std::size_t eligible_count=0, complete_times=0;
     double preparation_seconds=0;
-    static PtcPrepared prepare(const PtcMatrix &values,const PtcMask &eligible);
+    enum class Centering { learn, already_centered };
+    static PtcPrepared prepare(const PtcMatrix &values,const PtcMask &eligible,
+        Centering centering=Centering::learn);
 };
 struct PtcFit {
+    // Leading eigenvalues in basis order for covariance provenance.
+    Eigen::VectorXd selected_eigenvalues;
     PtcSolverRequest request;
     Eigen::MatrixXd basis;
     bool converged=false;
@@ -63,6 +89,21 @@ struct PtcWarmStart {
 PtcFit ptc_learn(const PtcPrepared &,PtcSolverRequest,
     const PtcWarmStart *initializer=nullptr,const std::string &expected_scope="");
 PtcApplied ptc_apply(const PtcPrepared &,const PtcFit &);
+// One preparation / learning / application sequence for all native modes.
+// The response (if present) is projected with this same fit via ptc_response.
+PtcApplied ptc_clean(const PtcMatrix &,const PtcMask &,PtcSolverRequest,
+    const std::string &scope,PtcPrepared &,PtcFit &,
+    PtcPrepared::Centering=PtcPrepared::Centering::learn);
+// Detector-map adapter. Signal and optional kernel have already had the
+// off-source mean removed before correlation grouping. A true exclusion
+// protects a sample from projection without deciding map validity.
+struct PtcDetectorGroup {
+    Eigen::MatrixXd signal,response,basis;
+    Eigen::VectorXd eigenvalues;
+};
+PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
+    const Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> &excluded,
+    const Eigen::VectorXd &detector_flags,Eigen::Index cut,Eigen::MatrixXd response);
 // Apply the same frozen local linear operator to an explicit CAL-grid response.
 // No subtraction of the signal mean, no response-derived admission or relearning.
 PtcApplied ptc_response(const PtcPrepared &,const PtcFit &,const PtcMatrix &response);

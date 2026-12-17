@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <citlali/core/pipeline/source_disks.h>
+#include <citlali/core/pipeline/fruit_transfer.h>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
@@ -852,7 +854,23 @@ public:
 
     // translate citlali map buffer to timestream and add/subtract from TCData scans
     template <TCProc::SourceType source_type, class mb_t, TCDataKind tcdata_t, class calib_t, typename Derived>
-    void map_to_tod(mb_t &, TCData<tcdata_t, Eigen::MatrixXd> &, calib_t &, Eigen::DenseBase<Derived> &, std::string, std::string, long long * = nullptr);
+    void map_to_tod(mb_t &, TCData<tcdata_t, Eigen::MatrixXd> &, calib_t &, Eigen::DenseBase<Derived> &, std::string, std::string, long long * = nullptr, citlali::pipeline::DetectorFruit * = nullptr);
+
+    template<class Apt>
+    static auto detector_disks(const Apt &apt, Eigen::Index det, double radius_arcsec,
+                               std::optional<citlali::pipeline::SourceCenter> current) {
+        using namespace citlali::pipeline;
+        const auto az=apt.find(independent_beam::center_az);
+        const auto el=apt.find(independent_beam::center_el);
+        std::optional<SourceCenter> fixed;
+        if(az!=apt.end() && el!=apt.end()) {
+            if(det<0 || det>=az->second.size() || det>=el->second.size())
+                throw std::logic_error("Source position column does not match detector axis");
+            if(std::isfinite(az->second(det)) && std::isfinite(el->second(det)))
+                fixed=SourceCenter{az->second(det)*ASEC_TO_RAD,el->second(det)*ASEC_TO_RAD};
+        }
+        return SourceDisks::tangent_radians(radius_arcsec*ASEC_TO_RAD,current,fixed);
+    }
 
     // remove detectors with outlier weights
     template <TCDataKind tcdata_t, class calib_t>
@@ -2568,7 +2586,8 @@ template <TCProc::SourceType source_type, class mb_t, TCDataKind tcdata_t, class
 void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &calib,
                         Eigen::DenseBase<Derived> &map_indices, std::string pixel_axes,
                         std::string map_grouping,
-                        long long *realized_feedback_samples) {
+                        long long *realized_feedback_samples,
+                        citlali::pipeline::DetectorFruit *transfer) {
 
     in.require_bound_beam_support(calib.apt);
     // dimensions of data
@@ -2600,6 +2619,11 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
         logger->warn("kernel map count ({}) does not match signal map count ({}); disabling kernel subtraction",
                      mb.kernel.size(), mb.signal.size());
         run_kernel = false;
+    }
+    if(transfer) {
+        if(source_type!=NegativeMap || !citlali::config::is_detector_map_grouping(map_grouping))
+            throw std::logic_error("Expected detector FRUIT subtraction");
+        transfer->begin(in,run_kernel);
     }
     const bool detector_map_kernel_feedback =
         run_kernel && citlali::config::is_detector_map_grouping(map_grouping);
@@ -2883,7 +2907,8 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
                     // if signal flux is higher than S/N limit or flux limit
                     if (run_pix_s2n || run_pix_flux || run_pix_adaptive) {
                         // add/subtract signal pixel from signal timestream
-                        in.scans.data(j,i) += factor * signal;
+                        if(transfer)transfer->project(j,i,signal,false);
+                        else in.scans.data(j,i) += factor * signal;
                         if (fruit_loops_diagnostics_enabled) {
                             projected_signal[static_cast<std::size_t>(array_pos)]
                                 .add(signal);
@@ -2911,7 +2936,8 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
                     // kernel model through fruit loops using its own map
                     // support rather than gating it on selected signal pixels.
                     if (detector_map_kernel_feedback && have_kernel_value) {
-                        in.kernel.data(j,i) += factor * kernel_value;
+                        if(transfer)transfer->project(j,i,kernel_value,true);
+                        else in.kernel.data(j,i) += factor * kernel_value;
                         if (fruit_loops_diagnostics_enabled) {
                             projected_kernel[
                                 static_cast<std::size_t>(array_pos)]
@@ -2926,6 +2952,7 @@ void TCProc::map_to_tod(mb_t &mb, TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t
             }
         }
     }
+    if(transfer)transfer->apply(in,false);
     if (fruit_loops_diagnostics_enabled) {
         for (Eigen::Index array_pos = 0; array_pos < calib.arrays.size();
              ++array_pos) {
@@ -3114,14 +3141,10 @@ auto TCProc::remove_bad_dets(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &cal
                             double source_lon = 0.0;
                             resolve_mask_center_rad(in, calib, map_grouping, det_index,
                                                     source_lat, source_lon);
-                            const double radius_rad = mask_radius_arcsec * ASEC_TO_RAD;
-                            for (Eigen::Index sample = 0; sample < masked_flags.size(); ++sample) {
-                                const double dlat = lat(sample) - source_lat;
-                                const double dlon = lon(sample) - source_lon;
-                                if (std::sqrt(dlat * dlat + dlon * dlon) < radius_rad) {
-                                    masked_flags(sample) = true;
-                                }
-                            }
+                            const auto disks=citlali::pipeline::SourceDisks::tangent_radians(
+                                mask_radius_arcsec*ASEC_TO_RAD,citlali::pipeline::SourceCenter{source_lon,source_lat});
+                            for(Eigen::Index sample=0;sample<masked_flags.size();++sample)
+                                if(!disks.source_free(lon(sample),lat(sample)))masked_flags(sample)=true;
                             det_std_dev(k) = engine_utils::calc_std_dev(scans, masked_flags);
                             if (n_iter == 0) {
                                 window_diag[static_cast<std::size_t>(det_index)] =
@@ -3379,24 +3402,10 @@ auto TCProc::mask_region(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &calib, 
         double source_lon = 0.0;
         resolve_mask_center_rad(in, calib, map_grouping, det_index, source_lat, source_lon);
 
-        // distance to the masked source region
-        auto dist = ((lat.array() - source_lat).pow(2) +
-                     (lon.array() - source_lon).pow(2)).sqrt();
-
-        const auto fixed_az = calib.apt.find(independent_beam::center_az);
-        const auto fixed_el = calib.apt.find(independent_beam::center_el);
-        const bool protect = fixed_az != calib.apt.end() && fixed_el != calib.apt.end() &&
-            std::isfinite(fixed_az->second(det_index)) && std::isfinite(fixed_el->second(det_index));
-        const double cx = protect ? fixed_az->second(det_index)*ASEC_TO_RAD : 0.0;
-        const double cy = protect ? fixed_el->second(det_index)*ASEC_TO_RAD : 0.0;
-        // loop through samples
-        for (Eigen::Index j=0; j<n_pts; ++j) {
-            // flag samples within radius as bad
-            if (dist(j) < mask_radius_arcsec*ASEC_TO_RAD ||
-                (protect && std::hypot(lon(j)-cx, lat(j)-cy) < mask_radius_arcsec*ASEC_TO_RAD)) {
-                masked_flags(j,i) = 1;
-            }
-        }
+        const auto disks=detector_disks(calib.apt,det_index,mask_radius_arcsec,
+            citlali::pipeline::SourceCenter{source_lon,source_lat});
+        for(Eigen::Index j=0;j<n_pts;++j)
+            if(!disks.source_free(lon(j),lat(j)))masked_flags(j,i)=true;
     }
 
     return std::move(masked_flags);

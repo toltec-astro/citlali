@@ -211,9 +211,7 @@ PtcInverseNoiseResult inverse_noise_ptc(const PtcMatrix &values,
                 if(!std::isfinite(whitened(t,c)))throw std::overflow_error("PTC inverse-noise whitening overflow");
             }
         }
-        out.prepared=PtcPrepared::prepare(whitened,compact);
-        out.fit=ptc_learn(out.prepared,request,nullptr,out.scope);
-        const auto applied=ptc_apply(out.prepared,out.fit);
+        const auto applied=ptc_clean(whitened,compact,request,out.scope,out.prepared,out.fit);
         out.cleaned.failed_times=applied.failed_times;out.cleaned.factorizations=applied.factorizations;
         out.cleaned.factor_reuses=applied.factor_reuses;out.cleaned.seconds=applied.seconds;
         for(std::size_t c=0;c<out.fit_columns.size();++c) {
@@ -339,13 +337,7 @@ PtcInverseNoiseFruitResult inverse_noise_fruit(std::shared_ptr<const FruitResidu
         }
         out.noise=std::move(retry);
     }
-    out.total=PtcMatrix::Zero(out.noise.cleaned.values.rows(),out.noise.cleaned.values.cols());
-    for(Eigen::Index t=0;t<out.total.rows();++t)for(Eigen::Index d=0;d<out.total.cols();++d)
-        if(out.noise.cleaned.causes(t,d)==0) {
-            const double value=out.noise.cleaned.values(t,d)+out.residual->operand()(t,d);
-            if(!std::isfinite(value))throw std::overflow_error("PTC inverse-noise FRUIT add-back overflow");
-            out.total(t,d)=value;
-        }
+    out.total=out.residual->rejoin(out.noise.cleaned);
     return out;
 }
 } // namespace citlali::pipeline

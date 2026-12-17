@@ -64,7 +64,12 @@ void initialize(const PtcPrepared &p,PtcFit &out) {
     const Eigen::MatrixXd numerator=p.centered.transpose()*p.centered;
     Eigen::MatrixXd covariance(numerator.rows(),numerator.cols());
     for(Eigen::Index d=0;d<covariance.rows();++d)for(Eigen::Index e=0;e<covariance.cols();++e) {
-        if(counts(d,e)<=1)throw std::runtime_error("insufficient-pairwise-initialization-overlap");
+        if(counts(d,e)<=1) {
+            if(out.request.projection!=PtcProjection::masked_orthogonal || d==e)
+                throw std::runtime_error("insufficient-pairwise-initialization-overlap");
+            covariance(d,e)=0.;
+            continue;
+        }
         covariance(d,e)=numerator(d,e)/(counts(d,e)-1.);
     }
     out.covariance_seconds=seconds(started);const auto eig_at=Clock::now();
@@ -72,14 +77,16 @@ void initialize(const PtcPrepared &p,PtcFit &out) {
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(covariance);
     if(eig.info()!=Eigen::Success || !eig.eigenvalues().allFinite())throw std::runtime_error("covariance-decomposition-failed");
     const auto &values=eig.eigenvalues();
-    if(values[values.size()-out.request.rank]<=std::max(0.,values.maxCoeff())*out.request.relative_rank_tolerance)
+    const bool strict=out.request.projection==PtcProjection::observed_least_squares;
+    if(strict && values[values.size()-out.request.rank]<=std::max(0.,values.maxCoeff())*out.request.relative_rank_tolerance)
         throw std::runtime_error("requested-basis-rank-unavailable");
-    if(out.request.rank<values.size() &&
+    if(strict && out.request.rank<values.size() &&
        values[values.size()-out.request.rank]-values[values.size()-out.request.rank-1]
             <=std::max(0.,values.maxCoeff())*out.request.relative_rank_tolerance)
         throw std::runtime_error("unresolved-eigenspace-cutoff-degeneracy");
     // Pairwise covariance need not be PSD. Negative trailing eigenvalues are
     // retained as a known limitation; every selected mode must be positive.
+    out.selected_eigenvalues=values.tail(out.request.rank).reverse();
     out.basis=eig.eigenvectors().rightCols(out.request.rank).rowwise().reverse();
     out.decomposition_seconds=seconds(eig_at);
 }
@@ -120,16 +127,22 @@ PtcApplied apply(const PtcPrepared &p,const PtcFit &fit,const PtcMatrix &values)
     for(const auto &pattern:p.time_patterns) {
         if(pattern.entries.empty())continue;
         const bool fit_valid=fit.converged && fit.basis.rows()==values.cols() && fit.basis.cols()==fit.request.rank;
+        const bool orthogonal=fit.request.projection==PtcProjection::masked_orthogonal;
         Eigen::MatrixXd selected;Inverse inv;
         if(fit_valid) {
             selected.resize(pattern.entries.size(),fit.request.rank);
             for(std::size_t j=0;j<pattern.entries.size();++j)selected.row(j)=fit.basis.row(pattern.entries[j]);
-            inv=inverse(selected.transpose()*selected,fit.request.relative_rank_tolerance);
-            ++out.factorizations;out.factor_reuses+=pattern.occurrences.size()-1;
+            if(!orthogonal) {
+                inv=inverse(selected.transpose()*selected,fit.request.relative_rank_tolerance);
+                ++out.factorizations;out.factor_reuses+=pattern.occurrences.size()-1;
+            }
         }
-        const bool rank_ok=fit_valid && inv.finite && inv.rank==fit.request.rank;
+        const bool rank_ok=fit_valid && (orthogonal || (inv.finite && inv.rank==fit.request.rank));
         Eigen::MatrixXd projector;
-        if(rank_ok)projector=inv.value*selected.transpose();
+        if(rank_ok) {
+            if(orthogonal)projector=selected.transpose();
+            else projector=inv.value*selected.transpose();
+        }
         Eigen::VectorXd z(pattern.entries.size());
         for(auto t:pattern.occurrences) {
             std::uint8_t cause=!fit_valid?2:!rank_ok?4:0;
@@ -147,20 +160,19 @@ PtcApplied apply(const PtcPrepared &p,const PtcFit &fit,const PtcMatrix &values)
     out.seconds=seconds(start);return out;
 }
 }
-PtcPrepared PtcPrepared::prepare(const PtcMatrix &values,const PtcMask &mask) {
+PtcPrepared PtcPrepared::prepare(const PtcMatrix &values,const PtcMask &mask,Centering centering) {
     const auto start=Clock::now();
     if(values.rows()<1 || mask.rows()!=values.rows() || mask.cols()!=values.cols() || (mask>1).any())
         throw std::invalid_argument("PTC requires rectangular CAL values and explicit binary eligibility");
     PtcPrepared p;p.eligible=mask;p.centered=PtcMatrix::Zero(values.rows(),values.cols());p.mean=Eigen::VectorXd::Zero(values.cols());
     for(Eigen::Index d=0;d<values.cols();++d) {
-        std::size_t count=0;long double sum=0;
+        if(centering==Centering::learn)
+            p.mean[d]=ptc_column_mean(values,d,[&](Eigen::Index t){return mask(t,d);});
         for(Eigen::Index t=0;t<values.rows();++t)if(mask(t,d)) {
             if(!std::isfinite(values(t,d)))throw std::invalid_argument("PTC admitted CAL value is nonfinite");
-            sum+=values(t,d);++count;
+            p.centered(t,d)=values(t,d)-p.mean[d];
+            ++p.eligible_count;
         }
-        if(count)p.mean[d]=static_cast<double>(sum/count);
-        p.eligible_count+=count;
-        for(Eigen::Index t=0;t<values.rows();++t)if(mask(t,d))p.centered(t,d)=values(t,d)-p.mean[d];
     }
     for(Eigen::Index t=0;t<values.rows();++t)if(values.cols()>0 && mask.row(t).all())++p.complete_times;
     p.time_patterns=patterns(mask,false);p.detector_patterns=patterns(mask,true);p.preparation_seconds=seconds(start);return p;
@@ -175,10 +187,14 @@ PtcFit ptc_learn(const PtcPrepared &p,PtcSolverRequest request,const PtcWarmStar
        request.relative_objective_tolerance<=0 || request.relative_objective_tolerance>=1 ||
        !std::isfinite(request.relative_rank_tolerance) || request.relative_rank_tolerance<=0 || request.relative_rank_tolerance>=1)
         throw std::invalid_argument("PTC numerical request is invalid");
+    if(request.projection!=PtcProjection::observed_least_squares &&
+       (request.projection!=PtcProjection::masked_orthogonal ||
+        request.method!=PtcMethod::pairwise_covariance))
+        throw std::invalid_argument("PTC incompatible projection and fit method");
     const auto started=Clock::now();PtcFit out;out.request=request;
     try {
         if(p.centered.cols()<2)throw std::runtime_error("fewer-than-two-admitted-detectors");
-        if(request.rank>std::min(p.centered.cols(),p.centered.rows()-1))throw std::runtime_error("requested-rank-exceeds-shape");
+        if(request.rank>p.centered.cols() || (request.projection!=PtcProjection::masked_orthogonal && request.rank>=p.centered.rows()))throw std::runtime_error("requested-rank-exceeds-shape");
         auto at=Clock::now();
         if(warm) {
             if(request.method!=PtcMethod::observed_als || warm->request.method!=request.method ||
@@ -195,6 +211,12 @@ PtcFit ptc_learn(const PtcPrepared &p,PtcSolverRequest request,const PtcWarmStar
         } else if(request.method==PtcMethod::masked_covariance_count)initialize_masked_count(p,out);
         else initialize(p,out);
         out.initialization_seconds=seconds(at);
+        if(request.projection==PtcProjection::masked_orthogonal) {
+            out.converged=true;
+            out.stopping_reason="noniterative-complete";
+            out.fit_seconds=seconds(started);
+            return out;
+        }
         at=Clock::now();auto a=coefficients(p,out.basis,out);out.coefficient_seconds+=seconds(at);
         at=Clock::now();out.objective.push_back(objective(p,out.basis,a));out.check_seconds+=seconds(at);
         if(request.method==PtcMethod::pairwise_covariance || request.method==PtcMethod::masked_covariance_count){out.converged=true;out.stopping_reason="noniterative-complete";}
@@ -232,8 +254,61 @@ PtcFit ptc_learn(const PtcPrepared &p,PtcSolverRequest request,const PtcWarmStar
     out.fit_seconds=seconds(started);return out;
 }
 PtcApplied ptc_apply(const PtcPrepared &p,const PtcFit &fit){return apply(p,fit,p.centered);}
+PtcApplied ptc_clean(const PtcMatrix &values,const PtcMask &eligible,PtcSolverRequest request,
+    const std::string &scope,PtcPrepared &prepared,PtcFit &fit,PtcPrepared::Centering centering) {
+    prepared=PtcPrepared::prepare(values,eligible,centering);
+    fit=ptc_learn(prepared,request,nullptr,scope);
+    return ptc_apply(prepared,fit);
+}
 PtcApplied ptc_response(const PtcPrepared &p,const PtcFit &fit,const PtcMatrix &response) {
     if(response.rows()!=p.centered.rows() || response.cols()!=p.centered.cols())throw std::invalid_argument("PTC response differs from CAL grid");
     return apply(p,fit,response);
+}
+PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
+    const Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> &excluded,
+    const Eigen::VectorXd &detector_flags,Eigen::Index cut,Eigen::MatrixXd response) {
+    const auto rows=signal.rows(),cols=signal.cols();
+    if(rows<=0 || cols<=0 || excluded.rows()!=rows || excluded.cols()!=cols ||
+       detector_flags.size()!=cols || cut<0 ||
+       (response.size() && (response.rows()!=rows || response.cols()!=cols)))
+        throw std::invalid_argument("PTC invalid detector group axes or cut");
+    PtcDetectorGroup out{signal,std::move(response),Eigen::MatrixXd(cols,0),{}};
+    std::vector<Eigen::Index> active;
+    for(Eigen::Index d=0;d<cols;++d)
+        if(detector_flags[d]==0 && rows-excluded.col(d).count()>1)active.push_back(d);
+    const Eigen::Index n=static_cast<Eigen::Index>(active.size());
+    if(n<2 || !cut)return out;
+    PtcMatrix values(rows,n),kernel;
+    if(out.response.size())kernel.resize(rows,n);
+    PtcMask use(rows,n);
+    for(Eigen::Index j=0;j<n;++j) {
+        const auto d=active[j];
+        values.col(j)=signal.col(d);
+        use.col(j)=(!excluded.col(d).array()).cast<std::uint8_t>();
+        if(kernel.size())kernel.col(j)=out.response.col(d);
+    }
+    PtcSolverRequest request;
+    request.method=PtcMethod::pairwise_covariance;
+    request.projection=PtcProjection::masked_orthogonal;
+    request.rank=static_cast<int>(std::min(cut,n-1));
+    PtcPrepared prepared;
+    PtcFit fit;
+    const auto cleaned=ptc_clean(values,use,request,"",prepared,fit,
+                                 PtcPrepared::Centering::already_centered);
+    if(!fit.converged)throw std::runtime_error("PTC detector group: "+fit.stopping_reason);
+    const auto response_fit=kernel.size() ? ptc_response(prepared,fit,kernel) : PtcApplied{};
+    out.basis=Eigen::MatrixXd::Zero(cols,request.rank);
+    out.eigenvalues=fit.selected_eigenvalues;
+    for(Eigen::Index j=0;j<n;++j) {
+        const auto d=active[j];
+        out.basis.row(d)=fit.basis.row(j);
+        for(Eigen::Index t=0;t<rows;++t)if(use(t,j)) {
+            if(cleaned.causes(t,j) || (kernel.size() && response_fit.causes(t,j)))
+                throw std::runtime_error("PTC detector projection failed on admitted samples");
+            out.signal(t,d)=cleaned.values(t,j);
+            if(kernel.size())out.response(t,d)=response_fit.values(t,j);
+        }
+    }
+    return out;
 }
 } // namespace citlali::pipeline

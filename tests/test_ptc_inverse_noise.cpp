@@ -3,7 +3,10 @@
 #include <citlali/core/pipeline/val_empirical_map_handoff.h>
 #include <citlali/core/pipeline/fruit_cycle.h>
 #include <citlali/core/mapmaking/forward_map.h>
+#include <citlali/core/pipeline/source_disks.h>
+#include <citlali/core/pipeline/fruit_pass.h>
 #include <Eigen/SVD>
+#include <Eigen/Eigenvalues>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
@@ -410,4 +413,110 @@ TEST(PtcInverseNoise, WindowSupportRechecksPeerSupportAndPreservesNumericalFailu
     }
     x(0,7)=NAN;
     EXPECT_THROW(inverse_noise_ptc(x,mask,free,request(1),"segment",PointWeighting::inverse_noise,policy),std::invalid_argument);
+}
+
+TEST(SharedProcessing, MaskedDetectorProjectionMatchesIndependentCovariance) {
+    // Channels 0..4 train. Channel 5 is excluded by the APT, 6 lacks two donors.
+    Eigen::MatrixXd x=fixture(80,7);
+    Eigen::MatrixXd k=x.array().sin();
+    Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> skip(80,7);
+    skip.setConstant(false);
+    skip(5,0)=skip(31,3)=true;
+    skip.col(6).setConstant(true);
+    skip(0,6)=false;
+    Eigen::VectorXd flags=Eigen::VectorXd::Zero(7);
+    flags[5]=1;
+    x(5,0)=1e12;
+    x(31,3)=std::numeric_limits<double>::quiet_NaN();
+    k(5,0)=-5e9;
+    x.col(5).setConstant(-1e11);
+    Eigen::MatrixXd cov(5,5);
+    for(int i=0;i<5;++i)for(int j=0;j<5;++j) {
+        double sum=0;
+        int n=0;
+        for(int t=0;t<80;++t)if(!skip(t,i) && !skip(t,j)) {
+            sum+=x(t,i)*x(t,j);
+            ++n;
+        }
+        cov(i,j)=sum/(n-1.);
+    }
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> oracle(cov);
+    const auto v=oracle.eigenvectors().rightCols(2).eval();
+    const auto out=ptc_detector_group(x,skip,flags,2,k);
+    ASSERT_EQ(out.basis.cols(),2);
+    for(int t=0;t<80;++t)for(int d=0;d<7;++d) {
+        double y=x(t,d),r=k(t,d);
+        if(d<5 && !skip(t,d)) for(int j=0;j<5;++j)if(!skip(t,j)) {
+            y-=v.row(d).dot(v.row(j))*x(t,j);
+            r-=v.row(d).dot(v.row(j))*k(t,j);
+        }
+        if(std::isnan(y))EXPECT_TRUE(std::isnan(out.signal(t,d)));
+        else EXPECT_NEAR(y,out.signal(t,d),1.e-8);
+        EXPECT_NEAR(r,out.response(t,d),1.e-8);
+    }
+}
+
+TEST(SharedProcessing, CompleteDataAgreeAcrossProjectionPolicies) {
+    const auto x=fixture(240,8);
+    PtcMask use=PtcMask::Ones(240,8);
+    PtcPrepared p;
+    PtcFit fit;
+    auto req=request();
+    const auto ordinary=ptc_clean(x,use,req,"complete",p,fit);
+    ASSERT_TRUE(fit.converged);
+    const auto detector=ptc_detector_group(p.centered,
+        Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic>::Constant(240,8,false),
+        Eigen::VectorXd::Zero(8),2,{});
+    EXPECT_LT((ordinary.values-detector.signal).cwiseAbs().maxCoeff(),1.e-9);
+    req.projection=PtcProjection::masked_orthogonal;
+    EXPECT_THROW(ptc_learn(p,req),std::invalid_argument);
+}
+
+TEST(SharedProcessing, ProtectionUnitsEdgesAndSecondCenter) {
+    const auto degrees=SourceDisks::tangent_degrees(15.);
+    const double radius=15.*std::acos(-1.)/(180.*3600.);
+    const auto radians=SourceDisks::tangent_radians(radius,SourceCenter{0,0},SourceCenter{5*radius,0});
+    for(double r:{0.,.999,1.001,2.}) {
+        EXPECT_EQ(degrees.source_free(0,r*15./3600.),radians.source_free(0,r*radius));
+    }
+    EXPECT_FALSE(degrees.source_free(15./3600.,0));
+    EXPECT_TRUE(radians.source_free(radius,0));
+    EXPECT_FALSE(radians.source_free(5.*radius,0));
+    EXPECT_FALSE(radians.source_free(std::numeric_limits<double>::quiet_NaN(),0));
+}
+
+TEST(SharedProcessing, FeedbackUsesOnlyOriginalAndSurvivingSupport) {
+    PtcMatrix data=PtcMatrix::Constant(4,2,20);
+    PtcMask use=PtcMask::Ones(4,2);
+    use(2,0)=0;
+    data(2,0)=std::numeric_limits<double>::quiet_NaN();
+    PtcMatrix model=PtcMatrix::Constant(4,2,7.);
+    const auto residual=FruitResidual::subtract("test",data,use,model,PtcMask::Ones(4,2));
+    PtcApplied filtered;
+    filtered.values=residual->values();
+    filtered.causes=(use==0).cast<std::uint8_t>();
+    filtered.causes(3,0)=4;
+    filtered.values(3,0)=0;
+    model.setConstant(-5);
+    const auto total=residual->rejoin(filtered);
+    EXPECT_EQ(total(1,0),20.);
+    EXPECT_EQ(total(2,0),0.);
+    EXPECT_EQ(total(3,0),0.);
+    filtered.causes(2,0)=0;
+    EXPECT_THROW(residual->rejoin(filtered),std::logic_error);
+}
+
+TEST(SharedProcessing, InitialMapAndFeedbackBudgetsAgree) {
+    auto step=FruitPass::from_map_count(0,5);
+    for(int i=0;i<5;++i) {
+        const auto feedback=FruitPass::from_feedback_count(i,4);
+        EXPECT_EQ(step.index(),i);
+        EXPECT_EQ(step.terminal(),feedback.terminal());
+        EXPECT_EQ(step.uses_previous(),i!=0);
+        if(i<4)step=step.next();
+    }
+    EXPECT_THROW(step.next(),std::logic_error);
+    EXPECT_TRUE(FruitPass::from_feedback_count(0,0).terminal());
+    EXPECT_THROW(FruitPass::from_feedback_count(5,4),std::invalid_argument);
+    EXPECT_THROW(FruitPass::from_map_count(0,0),std::invalid_argument);
 }

@@ -1,5 +1,6 @@
 #include <citlali/core/pipeline/ast_rtc_coordinates.h>
 #include <citlali/core/utils/pointing.h>
+#include <citlali/core/pipeline/source_disks.h>
 #include <array>
 #include <numbers>
 
@@ -81,9 +82,9 @@ Eigen::Array<std::uint8_t,Eigen::Dynamic,1> AstRtcScheduleEvaluation::outside_so
         throw std::invalid_argument("AST source exclusion requires corrected source-offset AltAz and positive finite radius");
     const auto xy=detector_tangent_deg(x_t,y_t);
     Eigen::Array<std::uint8_t,Eigen::Dynamic,1> mask=Eigen::Array<std::uint8_t,Eigen::Dynamic,1>::Zero(xy.rows());
+    const auto disks=SourceDisks::tangent_degrees(radius);
     for(Eigen::Index i=0;i<xy.rows();++i)
-        if(std::isfinite(xy(i,0))&&std::isfinite(xy(i,1)))
-            mask[i]=std::hypot(xy(i,0),xy(i,1))*3600>radius;
+        mask[i]=disks.source_free(xy(i,0),xy(i,1));
     return mask;
 }
 AstRtcTanGrid AstRtcTanGrid::centered(double ra,double dec,double pixel,double x,double y) {

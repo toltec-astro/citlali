@@ -1,4 +1,5 @@
 #pragma once
+#include <citlali/core/pipeline/source_disks.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -89,7 +90,7 @@ public:
             if(!a.valid_x[i] || !a.valid_r[i] || !a.mapping[i] || !std::isfinite(a.x[i]) ||
               !std::isfinite(a.r[i]) || !std::isfinite(a.longitude_deg[i]) ||
               !std::isfinite(a.latitude_deg[i]) ||
-              !(3600*std::hypot(a.longitude_deg[i],a.latitude_deg[i])>source_guard_arcsec)) {ok[d]=false;break;}
+              !citlali::pipeline::SourceDisks::tangent_degrees(source_guard_arcsec).source_free(a.longitude_deg[i],a.latitude_deg[i])) {ok[d]=false;break;}
           }
           if(!ok[d])continue;
           for(std::size_t c=0;c<2;++c) {

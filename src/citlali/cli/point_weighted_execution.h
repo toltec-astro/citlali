@@ -2,6 +2,7 @@
 // joins and stage orchestration live here; AST/health/PTC/FRUIT/MAP own science.
 #include <citlali/core/pipeline/point_optical_response.h>
 #include <citlali/core/pipeline/ptc_inverse_noise.h>
+#include <citlali/core/pipeline/fruit_pass.h>
 #include <citlali/core/pipeline/ptc_empirical_map_handoff.h>
 #include <citlali/core/pipeline/val_empirical_map_handoff.h>
 #include <cstdlib>
@@ -576,8 +577,11 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     require(health && health->evidence_handle()->networks().size()==networks.size(),"POINT health network cohort differs");
     require(health->evidence_handle()->request().a2000_cross_band_advisory==!trial.empty(),
             "POINT frozen optical policy differs from map request");
-    const int cycle=request["cycle_index"].as<int>();require(cycle>=0 && (cycle==0 || (cfg["feedback"]["enabled"].as<bool>() && cycle<=cfg["feedback"]["max_iters"].as<int>())),"POINT cycle outside configured budget");
-    require((cycle==0 && (!request["models"] || request["models"].size()==0)) || (cycle>0 && request["models"].size()==3),"POINT feedback model set differs");
+    const int cycle=request["cycle_index"].as<int>();
+    const auto step=citlali::pipeline::FruitPass::from_feedback_count(cycle,
+        cycle && cfg["feedback"]["enabled"].as<bool>() ? cfg["feedback"]["max_iters"].as<int>() : 0);
+    require((!step.uses_previous() && (!request["models"] || request["models"].size()==0)) ||
+            (step.uses_previous() && request["models"].size()==3),"POINT feedback model set differs");
     std::string recovery_role,recovery_sha;YAML::Node recovery;
     if(request["recovery"]) {
         const auto path=checked_file(request["recovery"]);recovery_sha=ledger.bind(path);
@@ -610,7 +614,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         if(bracket)
             wcs=citlali::cli::detail::configured_bracket_grid(cfg["map"]["target_grid"],wcs);
         mapmaking::ForwardMapGrid grid{wcs.rows,wcs.columns,"CAL-health-independent-grid:"+config_sha+":"+weighted_arrays[array]};
-        std::optional<FruitOffsetModel> model;if(cycle)model.emplace(point_read_model(request["models"][weighted_arrays[array]],ledger,array,3600*wcs.cdelt2_deg,networks.front().saved.observation_identity,health_sha,cycle,weighting,wcs,science));
+        std::optional<FruitOffsetModel> model;if(step.uses_previous())model.emplace(point_read_model(request["models"][weighted_arrays[array]],ledger,array,3600*wcs.cdelt2_deg,networks.front().saved.observation_identity,health_sha,cycle,weighting,wcs,science));
         std::vector<double> values;std::vector<mapmaking::ForwardMapMember> members;std::size_t contributors=0;
         YAML::Node plan;plan["schema"]=(science?"citlali-weighted-science-map-plan-v1":"citlali-weighted-point-map-plan-v1");plan["request_sha256"]=request_sha;plan["cycle_index"]=cycle;
         plan["frozen_health_identity"]="sha256:"+health_sha;plan["array"]=weighted_arrays[array];plan["observation"]=networks.front().saved.observation_identity;

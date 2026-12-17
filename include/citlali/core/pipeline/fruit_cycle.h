@@ -1,6 +1,7 @@
 #pragma once
 #include <citlali/core/pipeline/timestream_ptc_numerics.h>
 #include <citlali/core/mapmaking/forward_map.h>
+#include <citlali/core/pipeline/fruit_transfer.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -72,10 +73,12 @@ public:
         const PtcMatrix &original,const PtcMask &eligible,PtcMatrix operand,PtcMask model_supported);
     const auto &identity() const {return identity_;}
     const auto &values() const {return values_;}
-    const auto &operand() const {return operand_;}
+    const auto &operand() const {return transfer_.operand();}
+    PtcMatrix rejoin(const PtcApplied &cleaned) const;
     const auto &eligible() const {return eligible_;}
 private:
-    std::string identity_;PtcMatrix values_,operand_;PtcMask eligible_;
+    std::string identity_;PtcMatrix values_;PtcMask eligible_;
+    FruitTransfer<PtcMatrix> transfer_{PtcMatrix{}};
 };
 // Learned state is bound by ownership to exactly one current residual. The
 // optional initializer never replaces current-residual learning or centering.

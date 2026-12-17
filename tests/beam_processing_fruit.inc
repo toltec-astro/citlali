@@ -59,7 +59,8 @@ void check_transfer(int direction, bool coincident, double lookup_sec = 0.) {
             kernel_expected(row,det) = 7.0 + det - 0.5 * az;
         }
     }
-    ASSERT_TRUE(beam.subtract_beammap_model_for_ptc_scan(0,true));
+    citlali::pipeline::DetectorFruit feedback;
+    ASSERT_TRUE(beam.subtract_beammap_model_for_ptc_scan(0,true,feedback));
     EXPECT_LT((ptc.scans.data.array() - 24.0 + signal_expected.array()).abs().maxCoeff(), 1e-4);
     EXPECT_LT((ptc.kernel.data.array() - 4.0 + kernel_expected.array()).abs().maxCoeff(), 1e-4);
     EXPECT_EQ(beam.ptcproc.current_fruit_loop_feedback_samples(), rows*2 - 2);
@@ -68,15 +69,39 @@ void check_transfer(int direction, bool coincident, double lookup_sec = 0.) {
     // cancelling the same wrong projection on subtraction and addition.
     ptc.scans.data.setConstant(-3.0);
     ptc.kernel.data.setConstant(2.0);
-    beam.restore_beammap_model_for_ptc_scan(0,true);
+    // Reprojection from these changed buffers would restore the wrong model.
+    for(auto &plane:map.signal)plane.setZero();
+    for(auto &plane:map.kernel)plane.setZero();
+    beam.restore_beammap_model_for_ptc_scan(0,true,feedback);
     EXPECT_LT((ptc.scans.data.array() + 3.0 - signal_expected.array()).abs().maxCoeff(), 1e-4);
     EXPECT_LT((ptc.kernel.data.array() - 2.0 - kernel_expected.array()).abs().maxCoeff(), 1e-4);
     EXPECT_EQ(ptc.flags.data, flags);
 
+    EXPECT_THROW(beam.restore_beammap_model_for_ptc_scan(0,true,feedback),std::logic_error);
     // Reject competing untyped coordinates even when clock phases agree.
+    citlali::pipeline::DetectorFruit competing;
+    ASSERT_TRUE(beam.subtract_beammap_model_for_ptc_scan(0,true,competing));
     ptc.pointing.data["lat"] = Eigen::MatrixXd::Zero(rows,2);
     ptc.pointing.data["lon"] = Eigen::MatrixXd::Zero(rows,2);
-    EXPECT_THROW(beam.restore_beammap_model_for_ptc_scan(0,true), std::logic_error);
+    EXPECT_THROW(beam.restore_beammap_model_for_ptc_scan(0,true,competing), std::logic_error);
+}
+
+TEST(BeamNativeProcessing, FeedbackDoesNotRestoreNewlyFlaggedOrForeignSamples) {
+    Beammap beam;
+    beam_processing_ptc_test::Ptc chunk;
+    beam_processing_test::setup(beam,chunk,4,1,1,2,false);
+    chunk.scans.data.setConstant(4,2,10.);
+    citlali::pipeline::DetectorFruit feedback;
+    feedback.begin(chunk,false);
+    feedback.project(0,0,3.,false);
+    feedback.project(1,0,2.,false);
+    feedback.apply(chunk,false);
+    auto copy=chunk;
+    EXPECT_THROW(feedback.apply(copy,true),std::logic_error);
+    chunk.flags.data(0,0)=true;
+    feedback.apply(chunk,true);
+    EXPECT_EQ(chunk.scans.data(0,0),7.);
+    EXPECT_EQ(chunk.scans.data(1,0),10.);
 }
 
 TEST(BeamNativeProcessing, FruitForwardProjectsAndRestoresAtNativeOccurrences) {

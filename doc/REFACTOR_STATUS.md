@@ -1,3 +1,10 @@
+## Shared processing development candidate — 2026-12-17
+
+[Shared PCA, source disks and FRUIT](SHARED_PROCESSING_2026-12-17.md)
+extends the CLI qualified in Unity job 3297286. Keep that build as a
+control. The candidate requires a fresh mixed-mode build receipt and
+matched observational comparisons before adoption.
+
 ## Shared reduction development candidate — 2026-12-16
 
 The [shared executable work order](SHARED_REDUCTION_2026-12-16.md) brings

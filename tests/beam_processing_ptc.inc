@@ -65,6 +65,32 @@ Flags configure(Beammap &beam, Ptc &chunk, int direction, bool coincident, int r
     return expected;
 }
 
+TEST(BeamNativeProcessing, NativeAndHistoricalGroupProjectionAgree) {
+    Beammap beam;
+    Ptc native;
+    const auto excluded=configure(beam,native,1,false);
+    auto &p=beam.ptcproc;
+    for(int t=0;t<samples;++t)for(int d=0;d<2*per_network;++d) {
+        native.kernel.data(t,d)=std::cos(.011*t*(1+d));
+        native.scans.data(t,d)+=.012*std::cos((.04+.071*d)*t);
+    }
+    native.flags.data(11,2)=true;
+    auto historical=native;
+    historical.flags.data=excluded;
+    historical.flags.data(11,2)=true;
+    historical.beam_native_support.reset();
+    auto control=beam.calib;
+    control.apt.erase(independent_beam::excluded);
+    // No substitute pointing. Give the old cleaner the independently derived
+    // exclusion directly, and compare its operator in the same slot order.
+    p.mask_radius_arcsec=0.;
+    p.run(historical,historical,control,"altaz","detector");
+    p.mask_radius_arcsec=15.;
+    p.run(native,native,beam.calib,"altaz","detector");
+    EXPECT_LT((native.scans.data-historical.scans.data).cwiseAbs().maxCoeff(),1.e-7);
+    EXPECT_LT((native.kernel.data-historical.kernel.data).cwiseAbs().maxCoeff(),1.e-7);
+}
+
 TEST(BeamNativeProcessing, NetworkPcaProtectsNativeDiskCrossings) {
     for (int direction : {-1, 1}) for (bool coincident : {false, true}) {
         SCOPED_TRACE(::testing::Message() << "direction=" << direction << " coincident=" << coincident);

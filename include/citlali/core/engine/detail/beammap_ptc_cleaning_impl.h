@@ -11,8 +11,8 @@
 #include <citlali/core/pipeline/reduction_config_accessors.h>
 #include <citlali/core/pipeline/stage_profile.h>
 
-bool Beammap::subtract_beammap_model_for_ptc_scan(int scan_index,
-                                                  bool measurement_iter) {
+bool Beammap::subtract_beammap_model_for_ptc_scan(
+    int scan_index, bool measurement_iter, citlali::pipeline::DetectorFruit &feedback) {
     if (!citlali::pipeline::mapmaking_enabled(*this) || !measurement_iter) {
         return false;
     }
@@ -29,12 +29,13 @@ bool Beammap::subtract_beammap_model_for_ptc_scan(int scan_index,
     logger->info("subtracting map from tod");
     ptcproc.map_to_tod<timestream::TCProc::SourceType::NegativeMap>(
         omb, ptcs[scan_index], calib, ptcs[scan_index].map_indices.data,
-        telescope.pixel_axes, map_grouping);
+        telescope.pixel_axes, map_grouping, nullptr,
+        ptcs[scan_index].beam_native_support ? &feedback : nullptr);
     return true;
 }
 
-void Beammap::restore_beammap_model_for_ptc_scan(int scan_index,
-                                                 bool measurement_iter) {
+void Beammap::restore_beammap_model_for_ptc_scan(
+    int scan_index, bool measurement_iter, citlali::pipeline::DetectorFruit &feedback) {
     if (!citlali::pipeline::mapmaking_enabled(*this) || !measurement_iter) {
         return;
     }
@@ -48,6 +49,10 @@ void Beammap::restore_beammap_model_for_ptc_scan(int scan_index,
         return;
     }
 
+    if(ptcs[scan_index].beam_native_support) {
+        feedback.apply(ptcs[scan_index],true);
+        return;
+    }
     logger->info("adding map to tod");
     ptcproc.map_to_tod<timestream::TCProc::SourceType::Map>(
         omb, ptcs[scan_index], calib, ptcs[scan_index].map_indices.data,
@@ -136,8 +141,9 @@ void Beammap::process_beammap_ptc_scan(
     int scan_index, bool locator_iter, bool measurement_iter,
     bool detector_grouping,
     const std::shared_ptr<std::mutex> &ptc_line_audit_mutex) {
+    citlali::pipeline::DetectorFruit feedback;
     const bool model_subtracted_for_ptc_line_audit =
-        subtract_beammap_model_for_ptc_scan(scan_index, measurement_iter);
+        subtract_beammap_model_for_ptc_scan(scan_index, measurement_iter, feedback);
 
     {
         std::lock_guard<std::mutex> lock(*ptc_line_audit_mutex);
@@ -153,7 +159,7 @@ void Beammap::process_beammap_ptc_scan(
         ptcs[scan_index], ptcs[scan_index], calib_scans[scan_index],
         telescope.pixel_axes, map_grouping);
 
-    restore_beammap_model_for_ptc_scan(scan_index, measurement_iter);
+    restore_beammap_model_for_ptc_scan(scan_index, measurement_iter, feedback);
     remove_bad_beammap_dets_for_scan(scan_index, locator_iter, detector_grouping);
     apply_beammap_ptc_scan_weights(scan_index, measurement_iter, detector_grouping);
     auto &chunk = ptcs[scan_index];

@@ -83,15 +83,26 @@ PtcMatrix fruit_verified_injected_parent(const PtcMatrix &y,const PtcMask &e,
 std::shared_ptr<const FruitResidual> FruitResidual::subtract(std::string id,const PtcMatrix &y,const PtcMask &eligible,PtcMatrix operand,PtcMask supported) {
     if(id.empty() || y.rows()!=eligible.rows() || y.cols()!=eligible.cols() || y.rows()!=operand.rows() || y.cols()!=operand.cols() ||
         y.rows()!=supported.rows() || y.cols()!=supported.cols())throw std::invalid_argument("FRUIT residual identity/shape mismatch");
-    auto r=std::shared_ptr<FruitResidual>(new FruitResidual);r->identity_=std::move(id);r->operand_=std::move(operand);
-    r->values_=PtcMatrix::Zero(y.rows(),y.cols());r->eligible_=PtcMask::Zero(y.rows(),y.cols());
-    for(Eigen::Index i=0;i<y.size();++i){
+    auto r=std::shared_ptr<FruitResidual>(new FruitResidual);r->identity_=std::move(id);r->transfer_=FruitTransfer<PtcMatrix>(std::move(operand));
+    r->values_=PtcMatrix::Zero(y.rows(),y.cols());
+    r->eligible_=PtcMask::Zero(y.rows(),y.cols());
+    r->transfer_.subtract(y,r->values_,[&](Eigen::Index i) {
         if(eligible.data()[i]>1 || supported.data()[i]>1)throw std::invalid_argument("FRUIT nonbinary eligibility");
-        if(!eligible.data()[i] || !supported.data()[i]){r->operand_.data()[i]=0;continue;}
-        const auto a=y.data()[i],b=r->operand_.data()[i];const auto value=a-b;
-        if(!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(value))throw std::invalid_argument("FRUIT nonfinite subtraction");
-        r->values_.data()[i]=value;r->eligible_.data()[i]=1;
-    }return r;
+        r->eligible_.data()[i]=eligible.data()[i] && supported.data()[i];
+        return r->eligible_.data()[i]!=0;
+    });
+    return r;
+}
+PtcMatrix FruitResidual::rejoin(const PtcApplied &cleaned) const {
+    if(cleaned.causes.rows()!=values_.rows() || cleaned.causes.cols()!=values_.cols())
+        throw std::invalid_argument("FRUIT causes differ from original grid");
+    auto total=cleaned.values;
+    transfer_.rejoin(total,[&](Eigen::Index k) {
+        if(cleaned.causes.data()[k])return false;
+        if(!eligible_.data()[k])throw std::logic_error("FRUIT restored excluded input");
+        return true;
+    });
+    return total;
 }
 FruitLearned FruitLearned::learn(std::shared_ptr<const FruitResidual> r,PtcSolverRequest request,const PtcWarmStart *initializer,const std::string &expected_scope) {
     if(!r)throw std::invalid_argument("FRUIT missing residual");
@@ -100,11 +111,9 @@ FruitLearned FruitLearned::learn(std::shared_ptr<const FruitResidual> r,PtcSolve
 }
 FruitLearned::Result FruitLearned::apply(const std::shared_ptr<const FruitResidual> &exact) const {
     if(exact.get()!=residual_.get())throw std::invalid_argument("FRUIT stale residual/learned state");
-    auto c=ptc_apply(prepared_,fit_);auto total=c.values;
-    for(Eigen::Index i=0;i<total.size();++i)if(c.causes.data()[i]==0){
-        total.data()[i]+=residual_->operand().data()[i];
-        if(!std::isfinite(total.data()[i]))throw std::invalid_argument("FRUIT nonfinite rejoin");
-    }return {std::move(c),std::move(total)};
+    auto c=ptc_apply(prepared_,fit_);
+    auto total=residual_->rejoin(c);
+    return {std::move(c),std::move(total)};
 }
 FruitReferenceBasisResult fruit_apply_reference_basis(
     const std::shared_ptr<const FruitResidual> &r,PtcSolverRequest request,
@@ -121,11 +130,7 @@ FruitReferenceBasisResult fruit_apply_reference_basis(
     // publish this internal adapter as a new learned/converged PTC state.
     imported.converged=true;
     result.cleaned=ptc_apply(result.prepared,imported);
-    result.total=result.cleaned.values;
-    for(Eigen::Index i=0;i<result.total.size();++i)if(result.cleaned.causes.data()[i]==0){
-        result.total.data()[i]+=r->operand().data()[i];
-        if(!std::isfinite(result.total.data()[i]))throw std::invalid_argument("FRUIT nonfinite reference-basis rejoin");
-    }
+    result.total=r->rejoin(result.cleaned);
     return result;
 }
 } // namespace citlali::pipeline
