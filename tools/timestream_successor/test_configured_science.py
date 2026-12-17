@@ -63,6 +63,32 @@ def test_requested_science_plan_has_one_mode_and_retains_inputs(science_config, 
     assert science_config == original
 
 
+@pytest.mark.parametrize('retain,requested,expected', [
+    (False, {}, False), (False, {'post_notch_diagnostics': True}, True),
+    (True, {}, True), (True, {'post_notch_diagnostics': True}, True),
+], ids=['ordinary-default', 'request', 'retained-default', 'retained-request'])
+def test_post_notch_option_in_effective_science_plan(science_config, tmp_path, retain, requested, expected):
+    science_config['successor']['products'].update(retain_intermediates=retain, **requested)
+    original = deepcopy(science_config)
+    request = load_request(science_config, tmp_path)
+    assert request.effective_config['successor']['products']['post_notch_diagnostics'] is expected
+    assert request.retain_intermediates is retain and science_config == original
+
+
+@pytest.mark.parametrize('retain,value', [(True, False), (False, 'true'), (False, None)],
+                         ids=['retained-false', 'string', 'null'])
+def test_invalid_post_notch_request_fails_before_ingress(science_config, tmp_path, retain, value):
+    science_config['successor']['products'].update(retain_intermediates=retain, post_notch_diagnostics=value)
+    with pytest.raises(ValueError, match='post_notch_diagnostics'):
+        load_request(science_config, tmp_path)
+
+
+def test_point_rejects_science_only_post_notch_option(config, tmp_path):
+    config['successor']['products']['post_notch_diagnostics'] = True
+    with pytest.raises(ValueError, match='post_notch_diagnostics'):
+        load_request(config, tmp_path)
+
+
 @pytest.mark.parametrize('defect', ['mode', 'frame', 'coadd', 'coadd_type', 'obs', 'fit', 'workers', 'comparison'])
 def test_unsupported_science_choices_fail_before_output(science_config, tmp_path, defect):
     if defect == 'mode':
@@ -237,6 +263,45 @@ def test_science_cli_final_binding_precedes_visible_publication(science_config, 
     assert record['schema'] == 'citlali-configured-science-run-v1'
     assert (root / '.science-work').is_dir()
     assert not list(root.rglob('ppt*')) and not list(root.rglob('point-assessment*'))
+
+
+def test_requested_diagnostics_survive_resident_science_publication(science_config, tmp_path, monkeypatch):
+    from test_configured_point_weighted import _weighted_cli_handoff_case
+    science_config['successor']['products']['post_notch_diagnostics'] = True
+    _weighted_cli_handoff_case(tmp_path, science_config, monkeypatch, retain=False, science=True)
+    root = tmp_path / 'reduced/redu00'
+    work = root / '.science-work'
+    record = json.loads((root / 'RUN.json').read_text())
+    retained = record['transport_retention']['retained_post_notch_payloads']
+    assert len(retained) == 9 and all((work / path).is_file() for path in retained)
+    assert record['final_original_inputs'] and not record['transport_retention']['replay_payloads_retained']
+    assert len(list(work.rglob('post-notch-reassessment.yaml'))) == 3
+    assert not list(work.rglob('unused-transport.f64'))
+
+
+def test_diagnostic_retention_rejects_missing_or_redirected_files(tmp_path):
+    work = tmp_path / 'work'
+    network = work / 'upstream/products/network0'
+    network.mkdir(parents=True)
+    outside = tmp_path / 'foreign'
+    outside.mkdir()
+    (network / 'donor-continuity').symlink_to(outside, target_is_directory=True)
+    for name in ('post-notch-psd.f64', 'post-notch-outcome-original-psd.f64',
+                 'post-notch-outcome-conditioned-psd.f64', 'post-notch-spectra.yaml',
+                 'post-notch-outcome.yaml', 'post-notch-reassessment.yaml'):
+        (outside / name).write_bytes(b'preserve')
+    with pytest.raises(RuntimeError, match='missing or unsafe requested post-notch'):
+        cli.release_transport(work, post_notch_networks=[0])
+    assert all(p.read_bytes() == b'preserve' for p in outside.iterdir())
+    with pytest.raises(RuntimeError, match='missing or unsafe requested post-notch'):
+        cli.release_transport(work, post_notch_networks=[7])
+    arm = work / 'upstream/products/network7/donor-continuity'
+    arm.mkdir(parents=True)
+    for item in outside.iterdir():
+        if item.name != 'post-notch-outcome.yaml':
+            (arm / item.name).write_bytes(item.read_bytes())
+    with pytest.raises(RuntimeError, match='post-notch-outcome.yaml'):
+        cli.release_transport(work, post_notch_networks=[7])
 
 
 def test_science_entry_and_overlay_are_packaged():

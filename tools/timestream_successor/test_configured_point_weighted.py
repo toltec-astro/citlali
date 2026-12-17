@@ -465,6 +465,20 @@ def _weighted_cli_handoff_case(tmp_path, weighted_config, monkeypatch, *, retain
         directory.mkdir()
         if rtc_evidence is not None:
             rtc_evidence(request_path.parent, directory / "products")
+        if weighted_config['successor']['products'].get('post_notch_diagnostics'):
+            assert kwargs['session'].start_at_cal
+            for nw in (0, 7, 11):
+                arm = directory / 'products' / f'network{nw}' / 'donor-continuity'
+                arm.mkdir(parents=True)
+                for name in ('post-notch-psd.f64', 'post-notch-outcome-original-psd.f64',
+                             'post-notch-outcome-conditioned-psd.f64', 'unused-transport.f64'):
+                    (arm / name).write_bytes(b'fixture')
+                (arm / 'post-notch-spectra.yaml').write_text('- {channel: 0, bins: 0}\n')
+                (arm / 'post-notch-outcome.yaml').write_text('schema: rtc-treatment-outcome-v1\n')
+                (arm / 'post-notch-reassessment.yaml').write_text(
+                    'after_lowpass: false\nspectra_file: post-notch-spectra.yaml\n'
+                    'matched_outcome_file: post-notch-outcome.yaml\n'
+                )
         return dict(terminal=kwargs['terminal'], execution=dict(requested_workers=6, effective_workers=2))
 
     def execute(prepared, work, reduction, native, request, record, **kwargs):

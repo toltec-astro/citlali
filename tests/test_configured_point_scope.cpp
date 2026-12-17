@@ -37,6 +37,19 @@ TEST(ConfiguredScienceScope, SingleAcquisitionAndModeRemainExplicit) {
     n["mode"]="SCIENCE";n["development_reference"]="configurable-point-v1";
     EXPECT_FALSE(configured_map_scope(n,152389,0,2));
 }
+TEST(ConfiguredScienceScope, ResidentCalSelectsOnlyRequestedSciencePostNotchDiagnostic) {
+    auto products = YAML::Load("{retain_intermediates: false}");
+    // Existing effective requests predate the diagnostic field.
+    EXPECT_EQ(resident_post_notch_assessment(true, products), PostNotchAssessment::skip);
+    EXPECT_EQ(resident_post_notch_assessment(false, products), PostNotchAssessment::assess);
+    products["post_notch_diagnostics"] = false;
+    EXPECT_EQ(resident_post_notch_assessment(true, products), PostNotchAssessment::skip);
+    products["post_notch_diagnostics"] = true;
+    EXPECT_EQ(resident_post_notch_assessment(true, products), PostNotchAssessment::publish);
+    EXPECT_THROW(resident_post_notch_assessment(false, products), std::invalid_argument);
+    products["post_notch_diagnostics"] = "invalid";
+    EXPECT_THROW(resident_post_notch_assessment(true, products), YAML::BadConversion);
+}
 TEST(ConfiguredScienceScope, SavedMapAdmissionRetainsScienceIdentity) {
     // This is the helper used by load_saved_map_network at CAL -> health,
     // not just the upstream configured_map_scope predicate.

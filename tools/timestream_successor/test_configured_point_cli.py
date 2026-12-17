@@ -92,10 +92,10 @@ def application(tmp_path, config, monkeypatch):
 
     original_release = cli.release_transport
 
-    def release(work):
+    def release(work, **kwargs):
         assert state.events[-1] == 'published'
         state.events.append('released')
-        return original_release(work)
+        return original_release(work, **kwargs)
 
     monkeypatch.setattr(cli, 'prepare', prepare)
     monkeypatch.setattr(cli.subprocess, 'run', run)

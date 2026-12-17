@@ -205,29 +205,51 @@ def map_request(prepared: PreparedPoint, upstream, destination, owner, request):
     return destination
 
 
-def release_transport(work):
+def release_transport(work, *, post_notch_networks=()):
     """Drop only generated binary transport after all its consumers complete.
 
     Retain native receipts with their payload digests. They describe execution,
     not a promise that an optional replay payload remains on disk.
     """
+    upstream = work / "upstream" / "products"
+    diagnostic_files = {
+        upstream / f"network{nw}" / "donor-continuity" / name
+        for nw in post_notch_networks
+        for name in (
+            "post-notch-psd.f64",
+            "post-notch-outcome-original-psd.f64",
+            "post-notch-outcome-conditioned-psd.f64",
+            "post-notch-spectra.yaml",
+            "post-notch-outcome.yaml",
+            "post-notch-reassessment.yaml",
+        )
+    }
+    work_root = work.resolve()
+    for path in diagnostic_files:
+        if path.resolve() != work_root / path.relative_to(work) or not path.is_file():
+            raise RuntimeError(f"missing or unsafe requested post-notch diagnostic: {path}")
+    retained = {path for path in diagnostic_files if path.suffix == ".f64"}
     count = size = 0
-    for root in (work / "upstream" / "products", work / "map" / "products"):
+    transport_suffixes = {".f64", ".u8", ".u16", ".u64", ".i32", ".i64"}
+    for root in (upstream, work / "map" / "products"):
         for path in root.rglob("*"):
-            if path.suffix not in {".f64", ".u8", ".u16", ".u64", ".i32", ".i64"}:
+            if path in retained or path.suffix not in transport_suffixes:
                 continue
-            if path.is_symlink() or not path.resolve().is_relative_to(work.resolve()):
+            if path.is_symlink() or not path.resolve().is_relative_to(work_root):
                 raise RuntimeError(f"unsafe generated transport path: {path}")
             if path.is_file():
                 size += path.stat().st_size
                 path.unlink()
                 count += 1
-    return {
+    result = {
         "files": count,
         "bytes": size,
         "native_receipts_retained": True,
         "replay_payloads_retained": False,
     }
+    if retained:
+        result["retained_post_notch_payloads"] = sorted(str(p.relative_to(work)) for p in retained)
+    return result
 
 
 def execute(config_path, native, *, launch_dir=None, mode="pointing"):
@@ -523,7 +545,9 @@ def _run_observation(
                 )
             record["final_original_inputs"] = cal_session.final_binding
         if not request.retain_intermediates:
-            record["transport_retention"] = release_transport(work)
+            products = request.effective_config["successor"]["products"]
+            networks = prepared["networks"] if products.get("post_notch_diagnostics") else ()
+            record["transport_retention"] = release_transport(work, post_notch_networks=networks)
         else:
             record["transport_retention"] = {"replay_payloads_retained": True}
         published = reduction / f"{prepared['observation']:06d}"

@@ -44,4 +44,17 @@ inline bool configured_map_request(const YAML::Node &n) {
 inline bool configured_map_scope(const YAML::Node &n, int obs, int sub, int scan) {
   return configured_point_scope(n,obs,sub,scan) || configured_science_scope(n,obs,sub,scan);
 }
+
+// Saved/replay execution publishes both assessments. For resident CAL the
+// observation resolves the intermediate diagnostic once, before workers start.
+enum class PostNotchAssessment { skip, assess, publish };
+
+inline PostNotchAssessment resident_post_notch_assessment(bool science, const YAML::Node &products) {
+  const auto diagnostic = products["post_notch_diagnostics"];
+  if (!science) {
+    if (diagnostic) throw std::invalid_argument("post_notch_diagnostics requires configured SCIENCE");
+    return PostNotchAssessment::assess;
+  }
+  return diagnostic && diagnostic.as<bool>() ? PostNotchAssessment::publish : PostNotchAssessment::skip;
+}
 }

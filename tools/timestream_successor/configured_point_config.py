@@ -473,7 +473,8 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
     products = _mapping(
         successor.get("products", {}),
         "successor.products",
-        ("fits", "fit_diagnostics", "retain_intermediates"),
+        ("fits", "fit_diagnostics", "retain_intermediates")
+        + (("post_notch_diagnostics",) if science else ()),
     )
     if not _bool(products.get("fits", True), "successor.products.fits"):
         raise ValueError("successor.products.fits is required for all three arrays")
@@ -487,6 +488,17 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
     retain = _bool(
         products.get("retain_intermediates", False), "successor.products.retain_intermediates"
     )
+    effective_products = dict(
+        fits=True, fit_diagnostics=fit_diagnostics, retain_intermediates=retain
+    )
+    if science:
+        post_notch = _bool(
+            products.get("post_notch_diagnostics", retain),
+            "successor.products.post_notch_diagnostics",
+        )
+        if retain and not post_notch:
+            raise ValueError("SCIENCE retain_intermediates requires post_notch_diagnostics")
+        effective_products["post_notch_diagnostics"] = post_notch
 
     runtime = _mapping(
         config.get("runtime"), "runtime", required=("reduction_type", "output_dir", "n_threads")
@@ -634,7 +646,7 @@ def load_request(config: dict, launch_dir: Path) -> PointRequest:
             coverage_cut=coverage,
         ),
         feedback=dict(enabled=feedback_enabled),
-        products=dict(fits=True, fit_diagnostics=fit_diagnostics, retain_intermediates=retain),
+        products=effective_products,
     )
     if "window_support" in rtc:
         effective_successor["rtc"]["window_support"] = WINDOW_SUPPORT

@@ -156,6 +156,7 @@ struct SharedObservationPreparation {
   std::shared_ptr<const AstScanMotionProduct> motion;
   std::optional<CalObservationInput> bright_track;
   std::string bright_arm;
+  citlali::cli::detail::PostNotchAssessment post_notch;
   mutable std::mutex netcdf_io;
 };
 }
@@ -1563,7 +1564,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
       std::ofstream relearned_stream;
       if(!point_cal)relearned_stream.open(relearned_path);
       const auto relearn_at=std::chrono::steady_clock::now();
-      for(bool lowpass:{false,true}){
+      using citlali::cli::detail::PostNotchAssessment;
+      const auto post_notch=common ? common->post_notch : PostNotchAssessment::publish;
+      const auto reassess_stage=[&](bool lowpass) {
         auto conditioned=(lowpass && cached_final_spectral) ? cached_final_spectral : RtcNativeSpectralEvidence::learn_conditioned(result->native_product(lowpass,val),val,cadence,1100+lowpass,
             cfg["point_transfer_runtime_profile"] ? RtcConditionedSpectralGrid::padded_short_stretches : RtcConditionedSpectralGrid::require_full_stretch);
         performance.mark(lowpass?"post_lowpass_learned":"post_notch_learned");
@@ -1578,8 +1581,9 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
         const auto outcome_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-outcome_started).count();
         const auto reassessment=RtcPipelineReassessment::consider(result,considered,(consequences.empty()?1300:9000)+lowpass,outcome,
             lowpass?consequences:std::vector<std::shared_ptr<const RtcConsequenceEvidence>>{});
-        YAML::Node stage;stage["conditioned_grid_policy"]=conditioned->grid_policy_identity();stage["after_lowpass"]=lowpass;stage["producer_attempt"]=complete->attempt();
-        if(!point_cal) {
+        const bool publish_stage=lowpass ? !point_cal : post_notch==PostNotchAssessment::publish;
+        if(publish_stage) {
+          YAML::Node stage;stage["conditioned_grid_policy"]=conditioned->grid_policy_identity();stage["after_lowpass"]=lowpass;stage["producer_attempt"]=complete->attempt();
           const auto stage_path=output/(lowpass ? "post-lowpass-psd.f64" : "post-notch-psd.f64");
           std::ofstream stage_psd(stage_path,std::ios::binary);
           stage["classification_authorized"]=reassessment->classification_authorized;
@@ -1596,8 +1600,17 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           }
           metadata.close();stage_psd.close();require(bool(metadata)&&bool(stage_psd),"conditioned spectrum output failed");
           stage["numerical_psd_sha256"]=citlali::utils::sha256_file(stage_path);
-          relearned_stream<<"-\n";rtc_yaml_node(relearned_stream,stage,2);
-          relearned_stream<<"  spectra:\n";rtc_yaml_file(relearned_stream,spectra_path,4);
+          if(point_cal) {
+            // The targeted SCIENCE diagnostic uses resident CAL. Reference its
+            // files directly without assembling the full saved replay receipt.
+            stage["original_parent"]=mapping->paired_xr_record_id;
+            stage["numerical_psd_file"]=stage_path.filename().string();
+            stage["spectra_file"]=spectra_path.filename().string();
+            write_yaml(output/"post-notch-reassessment.yaml",stage);
+          } else {
+            relearned_stream<<"-\n";rtc_yaml_node(relearned_stream,stage,2);
+            relearned_stream<<"  spectra:\n";rtc_yaml_file(relearned_stream,spectra_path,4);
+          }
         }
         if(lowpass) {
           // Explicit offline owner selection. No config entry means unavailable,
@@ -1634,7 +1647,13 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
           require(!advanced.revision_executed && result->plan_handle().get()==complete.get(),
                   "bounded real-data disposition must preserve the frozen baseline");
         }
+      };
+      if (post_notch == PostNotchAssessment::skip) {
+        performance.mark("post_notch_reassessment_skipped");
+      } else {
+        reassess_stage(false);
       }
+      reassess_stage(true); // Final evaluation and decision before RTC hands off to CAL.
       performance.mark("relearning_complete");
       if(!point_cal) {relearned_stream.close();require(bool(relearned_stream),"relearning metadata output failed");}
       arm["conditioned_relearning_seconds"]=std::chrono::duration<double>(std::chrono::steady_clock::now()-relearn_at).count();
@@ -1814,6 +1833,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     input_digests.push_back(entry["input"]["sha256"].as<std::string>());
   }
   std::optional<citlali::cli::NativePtcConfiguration> ptc_config;
+  auto post_notch=citlali::cli::detail::PostNotchAssessment::publish;
   if(point_cal) {
     const auto cfg=configs.front()["effective_config"];
     MapFileLedger admission;
@@ -1829,6 +1849,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
       point_options=citlali::cli::detail::point_rtc_options(
           configured && bool(configs.front()["window_support"]),effective["runtime"]["verbose"].as<bool>(false),
           std::getenv("CITLALI_POINT_STABLE_SCREEN"),std::getenv("CITLALI_POINT_TRANSIENT_TRIAL"));
+    post_notch=citlali::cli::detail::resident_post_notch_assessment(science,profile["products"]);
   }
   if(terminal==citlali::cli::DevelopmentTerminal::ptc)
     ptc_config.emplace(YAML::LoadFile(checked_file(configs.front()["effective_config"]).string()),ptc);
@@ -1953,7 +1974,7 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     bright_track=prepare_cal_observation(cfg,scope,true,&processing.grid);
   }
   SharedObservationPreparation common{verified,relation,std::move(processing),
-      std::move(cal),std::move(telescope),std::move(motion),std::move(bright_track),std::move(bright_arm)};
+      std::move(cal),std::move(telescope),std::move(motion),std::move(bright_track),std::move(bright_arm),post_notch};
   trace.mark("shared_observation_preparation_complete");
   if(point_cal) {
     for(std::size_t i=0;i<ids.size();++i) {
