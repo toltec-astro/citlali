@@ -12,8 +12,10 @@ variance weighting. The experimental reference cap stays on its trial branch.
 Grant also adopted [opt-in scan diagnostics and parallel indexing](BEAM_OUTPUT_2026-12-17.md)
 from Unity job 3308923. Leave `CITLALI_SCAN_DIAGNOSTICS` and
 `CITLALI_INDEX_SERIAL` unset for ordinary runs. The original exact QC gate
-failed on last-digit RMS and S/N differences. A scoped saved-table rescore
-is pending. The output comparison used N+4 without explicit protection.
+failed on last-digit RMS and S/N differences. The scoped saved-table rescore
+passed for 3308923 (maximum seven binary64 steps, limit eight). The output comparison used N+4 without explicit protection.
+[Detector map parallelism](BEAM_MAP_PARALLEL_2026-12-17.md) is opt-in
+for a paired trial only. Leave CITLALI_BEAM_MAP_WORK unset in ordinary runs.
 Shared tests and a matched replay of the combined source remain pending.
 This is a development baseline, not a production qualification.
 

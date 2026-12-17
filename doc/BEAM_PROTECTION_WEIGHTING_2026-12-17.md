@@ -7,6 +7,20 @@ Governance and Review and Conformance apply as in the prior
 [shared work order](SHARED_REDUCTION_2026-12-16.md). ADRs 0018, 0024 and
 0025 apply. Grant owns builds, tests, Unity execution and adoption.
 
+## Matched template membership · 137758 a1400
+
+Grant's common385-u44hfgeg comparison rebuilt the control and experimental
+weighting templates from the intersection of the two 500-detector libraries.
+On the same 1,013 paired fits the median end-to-end flxscale increase was
+11.36% originally and 11.78% with common membership (quartiles 5.37% and
+20.05%). The difference between those medians is 0.41 percentage points.
+The median paired change is 0.35 points. With the control map and pixel
+weights held fixed, swapping only the template gave 8.56% and 9.13%.
+The latter remained 9.00% on 399 detectors outside both original libraries
+and 9.36% on all pairs with a common pixel mask. A change in membership
+cannot account for this shift. Investigate the normalized profiles of the
+same contributors before reconsidering weighting. No optical inference.
+
 ## Adoption · 2026-12-17
 
 Grant selected the protection arm of job 3305317 for the development baseline.

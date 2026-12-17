@@ -2885,7 +2885,7 @@ void set_raw_trajectory(engine::Telescope &telescope, int direction, double rate
 
 void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_displacement,
               double lookup_sec = 0., int first_nw0_displacement = -2, int first_nw1_displacement = 3,
-              bool sparse = false, int epoch_shift = 0) {
+              bool sparse = false, int epoch_shift = 0, bool compare_workers = false) {
     SCOPED_TRACE(::testing::Message() << "slew=" << direction << " equal_clocks=" << equal_clocks
                                      << " sample_rate_hz=" << rate_hz);
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -3034,12 +3034,14 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     citlali::pipeline::allocate_map_matrices(map, 2, false, false, false, false);
     std::vector<int> scan_in{0}, scan_out(1);
     int visited = 0;
+    ::mapmaking::BeamMapWork *work = nullptr;
+    const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active = nullptr;
     const auto accumulate = [&] {
         citlali::pipeline::populate_beammap_maps_production(
             citlali::config::MapGrouping::detector, citlali::config::MapMethod::naive,
             "seq", beam.jinc_mm, beam.naive_mm, map, beam.cmb, beam.ptcs,
             beam.calib_scans, scan_in, scan_out, telescope, cal.apt.at("array"),
-            false, nullptr, beam.naive_mm.logger, [&] { ++visited; });
+            false, active, beam.naive_mm.logger, [&] { ++visited; }, work);
     };
     accumulate();
     ASSERT_EQ(visited, 1);
@@ -3060,6 +3062,72 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
     EXPECT_EQ(map.weight.at(1), weights1);
     EXPECT_EQ(map.signal.at(0), numerator0);
     EXPECT_EQ(map.signal.at(1), numerator1);
+    if (compare_workers) {
+        ::mapmaking::BeamMapWork parallel{2};
+        work = &parallel;
+        map.parallel_policy = "omp";
+        ptc.kernel.data = ptc.scans.data;
+        const auto clear = [&] {
+            citlali::pipeline::clear_map_matrix_products(map);
+            citlali::pipeline::allocate_map_matrices(map, 2, false, true, true, false);
+        };
+        // Compare two successive additions with repeated pixels, including
+        // the missing occurrence. Detector index is deliberately not map ID.
+        ptc.map_indices.data << 1, 0;
+        const auto compare = [&](bool disjoint) {
+            work = nullptr;
+            clear();
+            accumulate();
+            accumulate();
+            const auto signal_ref = map.signal, weight_ref = map.weight;
+            const auto kernel_ref = map.kernel, coverage_ref = map.coverage;
+            work = &parallel;
+            const auto before = parallel.parallel_scans;
+            clear();
+            accumulate();
+            accumulate();
+            EXPECT_EQ(parallel.parallel_scans - before, disjoint ? 2U : 0U);
+            for (int i : {0, 1}) {
+                EXPECT_EQ(map.signal.at(i), signal_ref.at(i));
+                EXPECT_EQ(map.weight.at(i), weight_ref.at(i));
+                EXPECT_EQ(map.kernel.at(i), kernel_ref.at(i));
+                EXPECT_EQ(map.coverage.at(i), coverage_ref.at(i));
+            }
+        };
+        compare(true);
+        EXPECT_EQ(map.signal.at(0), 2. * numerator1);
+        EXPECT_EQ(map.signal.at(1), 2. * numerator0);
+        EXPECT_EQ(map.kernel.at(0), map.signal.at(0));
+        EXPECT_GT(map.coverage.at(0).sum(), 0.);
+        Eigen::Matrix<bool, Eigen::Dynamic, 1> live(2);
+        live << false, true;
+        active = &live;
+        compare(true);
+        EXPECT_TRUE(map.weight.at(0).isZero());
+        EXPECT_EQ(map.signal.at(1), 2. * numerator0);
+        active = nullptr;
+        ptc.map_indices.data << 0, 0;
+        compare(false);
+        EXPECT_TRUE(map.weight.at(1).isZero());
+        ptc.map_indices.data << 0, 1;
+        clear();
+        const auto completed = visited;
+        const auto largest = std::numeric_limits<double>::max();
+        ptc.scans.data(0, 1) = largest;
+        EXPECT_THROW(accumulate(), std::runtime_error);
+        EXPECT_TRUE(map.weight.at(0).isZero());
+        // Finite sparse delta, overflow only against the second destination.
+        ptc.scans.data(0, 1) = largest / 4.;
+        map.signal.at(1)(1, first1) = largest;
+        EXPECT_THROW(accumulate(), std::runtime_error);
+        EXPECT_EQ(visited, completed);
+        EXPECT_TRUE(map.signal.at(0).isZero());
+        EXPECT_TRUE(map.kernel.at(0).isZero());
+        EXPECT_TRUE(map.coverage.at(0).isZero());
+        EXPECT_TRUE(map.weight.at(0).isZero());
+        EXPECT_EQ(map.signal.at(1)(1, first1), largest);
+        EXPECT_EQ(parallel.scans, 6U);
+    }
     if (equal_clocks) {
         // Equal clock phases could hide accidental fallback in a numerical comparison.
         ptc.beam_native_support.reset();
@@ -3073,6 +3141,18 @@ void exercise(int direction, bool equal_clocks, double rate_hz, int second_nw0_d
 TEST(BeamNativeTime, ForwardSlewUsesNativePhaseAndPreservesGap) { exercise(1, false, 100., 8); }
 TEST(BeamNativeTime, ReverseSlewUsesNativePhaseAndPreservesGap) { exercise(-1, false, 100., 8); }
 TEST(BeamNativeTime, CoincidentClocksReproduceTickPixels) { exercise(1, true, 100., 10); }
+TEST(BeamNativeTime, ParallelMapsMatchBothSlewsAndCommitAtomically) {
+    for (int direction : {-1, 1})
+        exercise(direction, false, 122.0703125, 23, .016384, 14, 19, true, 1, true);
+}
+TEST(BeamNativeTime, ParallelMapBudgetRequiresExplicitConcurrentRuntime) {
+    using Work = ::mapmaking::BeamMapWork;
+    EXPECT_EQ(Work::resolve("serial", "omp", 16), 1U);
+    EXPECT_EQ(Work::resolve("parallel", "omp", 16), 16U);
+    EXPECT_THROW(Work::resolve("parallel", "seq", 16), std::invalid_argument);
+    EXPECT_THROW(Work::resolve("parallel", "omp", 1), std::invalid_argument);
+    EXPECT_THROW(Work::resolve("paralell", "omp", 16), std::invalid_argument);
+}
 TEST(BeamNativeTime, Neptune137758Cadence) {
     // (8.192 - 2) ms at +100 arcsec/s puts the second NW0 sample at +0.6192 arcsec.
     exercise(1, false, 122.0703125, 6);

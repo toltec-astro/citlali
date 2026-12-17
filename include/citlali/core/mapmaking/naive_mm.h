@@ -12,6 +12,7 @@
 #include <citlali/core/timestream/timestream.h>
 
 #include <citlali/core/mapmaking/map.h>
+#include <citlali/core/mapmaking/beam_map_work.h>
 #include <citlali/core/pipeline/timestream_native_science_projection.h>
 #include <citlali/core/utils/pointing.h>
 
@@ -171,7 +172,8 @@ public:
     template<class map_buffer_t, typename Derived, typename apt_t>
     void populate_maps_naive_parallel(TCData<TCDataKind::PTC, Eigen::MatrixXd> &, map_buffer_t &, map_buffer_t &,
                                       Eigen::DenseBase<Derived> &, std::string &, apt_t &, double, bool, bool,
-                                      const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps = nullptr);
+                                      const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps = nullptr,
+                                      BeamMapWork *work = nullptr);
 
     // SCI-MAP-001 ordinary Stokes-I primitive. Contributions are gathered in
     // deterministic detector/sample order within each scan and committed
@@ -202,7 +204,8 @@ private:
         map_buffer_t &, Eigen::DenseBase<Derived> &, std::string &, apt_t &,
         double, bool, bool,
         const citlali::pipeline::NativeScienceProjection *,
-        const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps);
+        const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps,
+        BeamMapWork *work = nullptr);
 };
 
 template <class map_buffer_t>
@@ -264,7 +267,8 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
     std::string &pixel_axes, apt_t &apt, double d_fsmp, bool run_omb,
     bool run_noise,
     const citlali::pipeline::NativeScienceProjection *native_projection,
-    const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps) {
+    const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps,
+    BeamMapWork *work) {
     using DoubleTriplet = Eigen::Triplet<double>;
     using CountTriplet = Eigen::Triplet<std::int64_t>;
     struct ContributionRecord {
@@ -355,7 +359,14 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
     }
 
     const double sample_seconds = 1.0 / d_fsmp;
-    for (Eigen::Index det = 0; det < n_dets; ++det) {
+    auto stamp = work ? BeamMapWork::Clock::now() : BeamMapWork::Clock::time_point{};
+    const bool independent = work && run_omb && !run_noise && !science_products &&
+        !omb.contribution_diag_enabled && in.beam_native_support && !native_projection &&
+        citlali::config::is_altaz_map_pixel_axes(pixel_axes) &&
+        citlali::config::is_detector_map_grouping(omb.map_grouping) &&
+        work->independent(map_indices, n_maps);
+    auto *parallel = independent ? work : nullptr;
+    BeamMapWork::visit(n_dets, parallel, [&](Eigen::Index det) {
         const Eigen::Index map_index = map_indices(det);
         if (map_index < 0 || map_index >= n_maps) {
             throw std::runtime_error(
@@ -363,7 +374,7 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
         }
         if (active_maps != nullptr &&
             (map_index >= active_maps->size() || !(*active_maps)(map_index))) {
-            continue;
+            return;
         }
         int detector_uid = static_cast<int>(det);
         const auto uid_it = apt.find("uid");
@@ -407,7 +418,7 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
                 lon.array() / cmb.pixel_size_rad + (cmb.n_cols - 1) / 2.0;
         }
 
-        const bool detector_eligible = apt["flag"](det) == 0;
+        const bool detector_eligible = apt.at("flag")(det) == 0;
         for (Eigen::Index sample = 0; sample < n_pts; ++sample) {
             const bool projection_finite =
                 std::isfinite(omb_irow(sample)) &&
@@ -559,7 +570,8 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
                     "realization");
             }
         }
-    }
+    });
+    BeamMapWork::lap(work, stamp, &BeamMapWork::gather_s);
 
     std::vector<Eigen::SparseMatrix<double>> signal_delta;
     std::vector<Eigen::SparseMatrix<double>> weight_delta;
@@ -571,68 +583,71 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
     std::vector<Eigen::SparseMatrix<double>> retained_exposure_delta;
     if (run_omb) {
         const auto count = static_cast<std::size_t>(n_maps);
-        signal_delta.reserve(count);
-        weight_delta.reserve(count);
-        if (run_kernel) {
-            kernel_delta.reserve(count);
-        }
-        if (run_coverage) {
-            coverage_delta.reserve(count);
-        }
+        const auto prepare = [&](auto &buffer) {
+            if (parallel) buffer.resize(count);
+            else buffer.reserve(count);
+        };
+        prepare(signal_delta);
+        prepare(weight_delta);
+        if (run_kernel) prepare(kernel_delta);
+        if (run_coverage) prepare(coverage_delta);
         if (science_products) {
-            geometric_hit_delta.reserve(count);
-            contributing_hit_delta.reserve(count);
-            eligible_exposure_delta.reserve(count);
-            retained_exposure_delta.reserve(count);
+            prepare(geometric_hit_delta);
+            prepare(contributing_hit_delta);
+            prepare(eligible_exposure_delta);
+            prepare(retained_exposure_delta);
         }
-        for (Eigen::Index map_index = 0; map_index < n_maps; ++map_index) {
-            const auto slot = static_cast<std::size_t>(map_index);
-            signal_delta.push_back(make_checked_sparse_delta(
+        BeamMapWork::visit(count, parallel, [&](std::size_t slot) {
+            const auto stage = [&](auto &buffer, auto delta) {
+                if (parallel) buffer[slot].swap(delta);
+                else buffer.push_back(std::move(delta));
+            };
+            stage(signal_delta, make_checked_sparse_delta(
                 signals[slot], omb.signal[slot].rows(),
                 omb.signal[slot].cols(), "signal"));
-            weight_delta.push_back(make_checked_sparse_delta(
+            stage(weight_delta, make_checked_sparse_delta(
                 weights[slot], omb.weight[slot].rows(),
                 omb.weight[slot].cols(), "coefficient"));
             if (run_kernel) {
-                kernel_delta.push_back(make_checked_sparse_delta(
+                stage(kernel_delta, make_checked_sparse_delta(
                     kernels[slot], omb.kernel[slot].rows(),
                     omb.kernel[slot].cols(), "kernel"));
             }
             if (run_coverage) {
-                coverage_delta.push_back(make_checked_sparse_delta(
+                stage(coverage_delta, make_checked_sparse_delta(
                     coverages[slot], omb.coverage[slot].rows(),
                     omb.coverage[slot].cols(), "coverage"));
             }
             if (science_products) {
                 auto &products = omb.science_products;
-                geometric_hit_delta.push_back(make_checked_sparse_delta(
+                stage(geometric_hit_delta, make_checked_sparse_delta(
                     geometric_hits[slot],
                     products.geometric_hits[slot].rows(),
                     products.geometric_hits[slot].cols(),
                     "geometric-hit count"));
-                contributing_hit_delta.push_back(make_checked_sparse_delta(
+                stage(contributing_hit_delta, make_checked_sparse_delta(
                     contributing_hits[slot],
                     products.contributing_hits[slot].rows(),
                     products.contributing_hits[slot].cols(),
                     "contributing-hit count"));
-                eligible_exposure_delta.push_back(make_checked_sparse_delta(
+                stage(eligible_exposure_delta, make_checked_sparse_delta(
                     eligible_exposure[slot],
                     products.upstream_eligible_exposure[slot].rows(),
                     products.upstream_eligible_exposure[slot].cols(),
                     "upstream-eligible exposure"));
-                retained_exposure_delta.push_back(make_checked_sparse_delta(
+                stage(retained_exposure_delta, make_checked_sparse_delta(
                     retained_exposure[slot],
                     products.retained_exposure[slot].rows(),
                     products.retained_exposure[slot].cols(),
                     "retained exposure"));
             }
-        }
+        });
     }
+    BeamMapWork::lap(work, stamp, &BeamMapWork::sparse_s);
 
     std::scoped_lock<std::mutex> lock(*naive_mutex);
     if (run_omb) {
-        for (Eigen::Index map_index = 0; map_index < n_maps; ++map_index) {
-            const auto slot = static_cast<std::size_t>(map_index);
+        BeamMapWork::visit(n_maps, parallel, [&](std::size_t slot) {
             preflight_sparse_commit(signal_delta[slot], omb.signal[slot],
                                     "signal");
             preflight_sparse_commit(weight_delta[slot], omb.weight[slot],
@@ -663,7 +678,7 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
                     products.retained_exposure[slot],
                     "retained exposure");
             }
-        }
+        });
     }
     if (run_noise) {
         for (std::size_t map_index = 0; map_index < noise_delta.size();
@@ -682,6 +697,7 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
         }
     }
 
+    BeamMapWork::lap(work, stamp, &BeamMapWork::check_s);
     if (run_omb) {
         if (omb.contribution_diag_enabled) {
             omb.ensure_contribution_diag(n_maps);
@@ -721,6 +737,11 @@ void NaiveMapmaker::populate_maps_naive_science_contract_impl(
              ++map_index) {
             nmb->noise[map_index] += noise_delta[map_index];
         }
+    }
+    BeamMapWork::lap(work, stamp, &BeamMapWork::merge_s);
+    if (work) {
+        ++work->scans;
+        if (parallel) ++work->parallel_scans;
     }
 }
 
@@ -1137,12 +1158,13 @@ void NaiveMapmaker::populate_maps_naive_parallel(TCData<TCDataKind::PTC, Eigen::
                                                  map_buffer_t &cmb, Eigen::DenseBase<Derived> &map_indices,
                                                  std::string &pixel_axes, apt_t &apt, double d_fsmp,
                                                  bool run_omb, bool run_noise,
-                                                 const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps) {
+                                                 const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps,
+                                                 BeamMapWork *work) {
 
     if (!run_polarization) {
-        populate_maps_naive_science_contract(
+        populate_maps_naive_science_contract_impl(
             in, omb, cmb, map_indices, pixel_axes, apt, d_fsmp, run_omb,
-            run_noise, active_maps);
+            run_noise, nullptr, active_maps, work);
         return;
     }
 

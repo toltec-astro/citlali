@@ -81,6 +81,8 @@ CASES = {
         "BeamNativeProcessing.FruitReverseProjectsAndRestoresAtNativeOccurrences",
         "BeamNativeTime.ForwardSlewUsesNativePhaseAndPreservesGap",
         "BeamNativeTime.ReverseSlewUsesNativePhaseAndPreservesGap",
+        "BeamNativeTime.ParallelMapsMatchBothSlewsAndCommitAtomically",
+        "BeamNativeTime.ParallelMapBudgetRequiresExplicitConcurrentRuntime",
         "BeamSparseNetwork.CorrectedEpochThenLookupReachesPixelsOnBothSlews",
         "BeamPointingOffset.ShiftedLookupRespectsTrajectoryAndPointingOffsetSupport",
         "BeamPointingOffset.PcaAndFullWeightExcludeShiftedDisk",

@@ -3,6 +3,8 @@
 #include <citlali/core/pipeline/mapmaking_dispatch.h>
 #include <citlali/core/pipeline/beammap_mapmaking_policy.h>
 
+#include <citlali/core/mapmaking/beam_map_work.h>
+
 #include <cstddef>
 
 namespace citlali::pipeline {
@@ -19,7 +21,8 @@ void populate_beammap_maps_production(
     ScanInput &scan_in, ScanOutput &scan_out, Telescope &telescope,
     const ArrayIdentity &array_identity, bool make_noise_maps,
     const Eigen::Matrix<bool, Eigen::Dynamic, 1> *active_maps,
-    const Logger &logger, Progress &&progress) {
+    const Logger &logger, Progress &&progress,
+    mapmaking::BeamMapWork *work = nullptr) {
     if (citlali::config::is_detector_map_grouping(grouping)) {
         for (std::size_t scan_index = 0; scan_index < ptcs.size();
              ++scan_index) {
@@ -36,7 +39,7 @@ void populate_beammap_maps_production(
                 naive_mm.populate_maps_naive_parallel(
                     ptc, omb, cmb, ptc.map_indices.data,
                     telescope.pixel_axes, scan_apt, telescope.d_fsmp, true,
-                    make_noise_maps, active_maps);
+                    make_noise_maps, active_maps, work);
             }
             else if (citlali::config::is_jinc_map_method(method)) {
                 log_beammap_jinc_preflight(

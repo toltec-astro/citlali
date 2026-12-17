@@ -4,6 +4,9 @@
 // Include this only after Beammap has been declared.
 
 #include <citlali/core/pipeline/beammap_map_population.h>
+#include <citlali/core/pipeline/runtime_policy.h>
+
+#include <cstdlib>
 
 void Beammap::populate_beammap_maps(
     citlali::config::MapGrouping mapmaking_grouping,
@@ -16,6 +19,12 @@ void Beammap::populate_beammap_maps(
     const bool make_noise_maps =
         citlali::pipeline::noise_maps_enabled(*this);
 
+    mapmaking::BeamMapWork work;
+    const auto *mode = std::getenv("CITLALI_BEAM_MAP_WORK");
+    if (mode) {
+        work.budget = mapmaking::BeamMapWork::resolve(
+            mode, map_parallel_policy, citlali::pipeline::runtime_thread_count(*this));
+    }
     citlali::pipeline::populate_beammap_maps_production(
         mapmaking_grouping, mapmaking_method, map_parallel_policy, jinc_mm,
         naive_mm, omb, cmb, ptcs, calib_scans, scan_in_vec, scan_out_vec,
@@ -24,5 +33,11 @@ void Beammap::populate_beammap_maps(
             if (update_progress) {
                 pb.count(telescope.scan_indices.cols(), 1);
             }
-        });
+        }, mode ? &work : nullptr);
+    if (mode) {
+        logger->info("beam_map_work mode={} budget={} scans={} parallel_scans={} "
+                     "peak_active={} gather_s={} sparse_s={} check_s={} merge_s={}",
+                     mode, work.budget, work.scans, work.parallel_scans, work.peak_active,
+                     work.gather_s, work.sparse_s, work.check_s, work.merge_s);
+    }
 }

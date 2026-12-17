@@ -51,10 +51,13 @@ output can change by several binary64 steps in its final printed digit.
 Keep every other field, row identity, flags and the recorded product hashes
 exact. No global tolerance. The Mac rescore relies on the recorded Unity
 hashes for the remote products and checks local QC data against those hashes.
-Grant runs the rescore. Combined incremental Spack build, shared tests,
+Grant's qc-rescore-arhnp39i passed. Of 6022 rows the quiet arm had 22 RMS
+and 19 S/N changes, maxima 5 and 7 steps. The indexed arm had 35 and 32,
+maxima 5 and 6 steps. Source ff23db4132ac0af9f204bcf48bb307769907171a9e7ab062614b980211a5c8cf.
+The original exact failure remains recorded. Combined incremental Spack build, shared tests,
 matched replay, independent review and release qualification remain pending.
 
-## Remaining map work
+## Serial baseline and [parallel trial](BEAM_MAP_PARALLEL_2026-12-17.md)
 
 In the indexed profile, map population accounted for 551.4 seconds across
 five passes. Naive unpolarized detector maps use the shared projection loop
