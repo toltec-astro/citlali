@@ -15,11 +15,15 @@ enum class PtcMethod { observed_als, pairwise_covariance, masked_covariance_coun
 // It retains the detector-map convention of zero off-diagonal covariance
 // when two otherwise usable channels have no measured pair covariance.
 enum class PtcProjection { observed_least_squares, masked_orthogonal };
+enum class PtcEigensolve { full, leading, leading_plus_four };
 struct PtcSolverRequest {
     PtcMethod method=PtcMethod::observed_als;
     int rank=0, iteration_limit=100;
     double relative_objective_tolerance=1e-5, relative_rank_tolerance=1e-10;
     PtcProjection projection=PtcProjection::observed_least_squares;
+    // Permit a checked leading-mode solve for masked detector-map PCA.
+    // Only rank three is eligible. Extra modes never enter projection.
+    PtcEigensolve eigensolve=PtcEigensolve::full;
 };
 // Shared source-free column mean in the supplied signal units. Invalid
 // storage is never read and an empty column has zero subtraction.

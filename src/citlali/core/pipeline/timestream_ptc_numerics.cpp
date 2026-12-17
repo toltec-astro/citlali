@@ -1,5 +1,7 @@
 #include <citlali/core/pipeline/timestream_ptc_numerics.h>
+#include <Eigen/Cholesky>
 #include <Eigen/Eigenvalues>
+#include <Spectra/SymEigsSolver.h>
 #include <Eigen/QR>
 #include <chrono>
 #include <cmath>
@@ -57,6 +59,65 @@ double objective(const PtcPrepared &p,const Eigen::MatrixXd &b,const Eigen::Matr
         if(p.eligible(t,d)){const double r=p.centered(t,d)-a.row(t).dot(b.row(d));sum+=r*r;}
     return sum;
 }
+// The detector-map projection needs only the largest algebraic modes.
+// Pairwise normalization can give a negative eigenvalue of large magnitude.
+// A successful iteration alone cannot rule out a missed leading direction.
+bool leading_three(const Eigen::MatrixXd &covariance,PtcFit &out) {
+    Eigen::MatrixXd a=covariance.selfadjointView<Eigen::Lower>();
+    const double scale=a.cwiseAbs().maxCoeff();
+    if(!(scale>0.))return false;
+    a/=scale;
+    if(!a.allFinite())return false;
+    const bool guarded=out.request.eigensolve==PtcEigensolve::leading_plus_four;
+    const int wanted=guarded ? 7 : 3;
+    Eigen::VectorXd values;
+    Eigen::MatrixXd basis;
+    try {
+        Spectra::DenseSymMatProd<double> op(a);
+        Spectra::SymEigsSolver<Spectra::DenseSymMatProd<double>> solver(op,wanted,24);
+        solver.init(); // Spectra uses a fixed seed local to this solve.
+        constexpr auto order=Spectra::SortRule::LargestAlge;
+        if(solver.compute(order,8,1.e-13,order)!=wanted ||
+           solver.info()!=Spectra::CompInfo::Successful)return false;
+        const auto spectrum=solver.eigenvalues();
+        if(spectrum.size()!=wanted || !spectrum.allFinite())return false;
+        if(guarded && spectrum[3]>=.99*spectrum[2])return false;
+        values=spectrum.head(3);
+        basis=solver.eigenvectors(3);
+    } catch(const std::runtime_error &) {
+        // A numerical breakdown in the optional solve leaves the input intact.
+        return false;
+    }
+    if(values.size()!=3 || basis.rows()!=a.rows() || basis.cols()!=3 ||
+       !values.allFinite() || !basis.allFinite() ||
+       values[0]<values[1] || values[1]<values[2] || values[2]<=1.e-8*a.norm())
+        return false;
+    const Eigen::MatrixXd weighted=basis*values.asDiagonal();
+    if(!((basis.transpose()*basis-Eigen::Matrix3d::Identity()).norm()<=1.e-12 &&
+         (a*basis-weighted).norm()<=1.e-12*values[2]))return false;
+
+    // On the orthogonal complement, R = A - V diag(lambda) V^T has
+    // exactly the same quadratic form as A. Bound its maximum there
+    // below 99% of mode three. A tie or an overlooked stronger mode
+    // goes back to the original dense solve. The Frobenius bound often
+    // suffices. Otherwise test positive definiteness of limit I - R.
+    const double limit=.99*values[2];
+    a.noalias()-=weighted*basis.transpose();
+    if(!(a.norm()<limit)) {
+        a=-a;
+        a.diagonal().array()+=limit;
+        Eigen::LLT<Eigen::Ref<Eigen::MatrixXd>> check(a);
+        if(check.info()!=Eigen::Success || !a.diagonal().allFinite())return false;
+    }
+    values*=scale;
+    if(!values.allFinite() || values[2]<=0.)return false;
+    out.selected_eigenvalues=std::move(values);
+    out.basis=std::move(basis);
+    out.initialization=guarded ? "pairwise-covariance-leading-seven-v1" :
+                                 "pairwise-covariance-leading-three-v1";
+    return true;
+}
+
 void initialize(const PtcPrepared &p,PtcFit &out) {
     const auto started=Clock::now();
     const Eigen::MatrixXd mask=p.eligible.cast<double>().matrix();
@@ -74,6 +135,12 @@ void initialize(const PtcPrepared &p,PtcFit &out) {
     }
     out.covariance_seconds=seconds(started);const auto eig_at=Clock::now();
     if(!covariance.allFinite())throw std::runtime_error("covariance-nonfinite");
+    if(out.request.eigensolve!=PtcEigensolve::full &&
+       out.request.projection==PtcProjection::masked_orthogonal &&
+       out.request.rank==3 && covariance.rows()>=64 && leading_three(covariance,out)) {
+        out.decomposition_seconds=seconds(eig_at);
+        return;
+    }
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(covariance);
     if(eig.info()!=Eigen::Success || !eig.eigenvalues().allFinite())throw std::runtime_error("covariance-decomposition-failed");
     const auto &values=eig.eigenvalues();
@@ -290,6 +357,7 @@ PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
     PtcSolverRequest request;
     request.method=PtcMethod::pairwise_covariance;
     request.projection=PtcProjection::masked_orthogonal;
+    request.eigensolve=PtcEigensolve::leading_plus_four;
     request.rank=static_cast<int>(std::min(cut,n-1));
     PtcPrepared prepared;
     PtcFit fit;

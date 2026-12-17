@@ -3,6 +3,10 @@
 #include <Eigen/Eigenvalues>
 #include <gtest/gtest.h>
 #include <cmath>
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <random>
 using namespace citlali::pipeline;
 namespace {
 PtcMatrix fixture(int n=120,int d=12) {
@@ -134,4 +138,170 @@ TEST(PtcNumerics, WarmInitializerResolvesCurrentObjectiveAndRejectsForeignState)
     auto altered=m;altered(0,0)=0;auto other=PtcPrepared::prepare(x,altered);EXPECT_FALSE(ptc_learn(other,r,&warm,warm.scope).converged);
     r.relative_objective_tolerance*=2;EXPECT_FALSE(ptc_learn(q,r,&warm,warm.scope).converged);
     f.converged=false;EXPECT_THROW(PtcWarmStart::from_converged(f,m,"scope"),std::invalid_argument);
+}
+
+namespace {
+PtcSolverRequest detector_request(PtcEigensolve solver) {
+    PtcSolverRequest r;
+    r.method=PtcMethod::pairwise_covariance;
+    r.projection=PtcProjection::masked_orthogonal;
+    r.rank=3;
+    r.eigensolve=solver;
+    return r;
+}
+
+struct DetectorFixture {
+    PtcMatrix signal,kernel;
+    PtcMask use;
+    explicit DetectorFixture(int d,bool seven=false) : signal(512,d),kernel(512,d),use(512,d) {
+        std::mt19937 rng(130337);
+        std::normal_distribution<double> noise;
+        for(int t=0;t<512;++t) {
+            const double x=noise(rng),y=noise(rng),z=noise(rng);
+            for(int j=0;j<d;++j) {
+                use(t,j)=t!=37 && (t+7*j)%113>=4;
+                signal(t,j)=use(t,j) ? 1.e-9*(3*x+y*std::sin(.3*j)+.5*z*std::cos(.4*j)
+                                             +.12*noise(rng)) : NAN;
+                if(seven && use(t,j))for(int mode=0;mode<4;++mode)
+                    signal(t,j)+=1.e-9*(.4-.07*mode)*std::sin((.55+.12*mode)*j)
+                                 *std::cos((.22+.1*mode)*t);
+                kernel(t,j)=use(t,j) ? std::exp(-.01*std::pow(t-130-j%80,2)) : NAN;
+            }
+        }
+    }
+};
+
+void compare_detector_fit(const PtcPrepared &p,const PtcMatrix &kernel,
+                          const PtcFit &dense,const PtcFit &candidate) {
+    ASSERT_TRUE(dense.converged)<<dense.stopping_reason;
+    ASSERT_TRUE(candidate.converged)<<candidate.stopping_reason;
+    EXPECT_TRUE(candidate.selected_eigenvalues.isApprox(dense.selected_eigenvalues,1.e-10));
+    EXPECT_LT((candidate.basis*candidate.basis.transpose()-
+               dense.basis*dense.basis.transpose()).norm(),1.e-10);
+    const auto compare=[](const PtcApplied &a,const PtcApplied &b) {
+        EXPECT_EQ(a.retained,b.retained);
+        EXPECT_TRUE((a.causes==b.causes).all());
+        EXPECT_TRUE(a.values.isApprox(b.values,1.e-9));
+    };
+    compare(ptc_apply(p,dense),ptc_apply(p,candidate));
+    compare(ptc_response(p,dense,kernel),ptc_response(p,candidate,kernel));
+}
+}
+
+TEST(PtcNumerics, DetectorLeadingModesPreserveMaskedSignalAndKernel) {
+    for(bool seven:{false,true})for(int d:{32,64,128,256}) {
+        SCOPED_TRACE(d);
+        SCOPED_TRACE(seven);
+        DetectorFixture data(d,seven);
+        const auto p=PtcPrepared::prepare(data.signal,data.use,PtcPrepared::Centering::already_centered);
+        const auto dense=ptc_learn(p,detector_request(PtcEigensolve::full));
+        const auto candidate=ptc_learn(p,detector_request(PtcEigensolve::leading));
+        compare_detector_fit(p,data.kernel,dense,candidate);
+        EXPECT_EQ(candidate.initialization,d<64 ? dense.initialization :
+                  "pairwise-covariance-leading-three-v1");
+        const auto guarded=ptc_learn(p,detector_request(PtcEigensolve::leading_plus_four));
+        compare_detector_fit(p,data.kernel,dense,guarded);
+        if(seven || d<64) {
+            EXPECT_EQ(guarded.initialization,d<64 ? dense.initialization :
+                      "pairwise-covariance-leading-seven-v1");
+        }
+        const auto group=ptc_detector_group(data.signal,(data.use==0).matrix(),
+                                             Eigen::VectorXd::Zero(d),3,data.kernel);
+        EXPECT_TRUE(group.eigenvalues.isApprox(dense.selected_eigenvalues,1.e-10));
+        EXPECT_TRUE(std::isnan(group.signal(37,0)));
+        EXPECT_TRUE(std::isnan(group.response(37,0)));
+        const auto clean=ptc_apply(p,dense);
+        const auto response=ptc_response(p,dense,data.kernel);
+        const PtcMatrix cleaned=(data.use!=0).select(group.signal,0.);
+        const PtcMatrix projected=(data.use!=0).select(group.response,0.);
+        EXPECT_TRUE(cleaned.isApprox(clean.values,1.e-9));
+        EXPECT_TRUE(projected.isApprox(response.values,1.e-9));
+    }
+}
+
+TEST(PtcNumerics, DetectorCutoffTiesAndEmptyPowerUseOriginalSolver) {
+    for(double fourth:{6.,5.999,0.}) {
+        PtcMatrix x=PtcMatrix::Zero(64,64);
+        if(fourth) {
+            x.diagonal().setOnes();
+            x.diagonal().head(4)<<8.,7.,6.,fourth;
+        }
+        const auto p=PtcPrepared::prepare(x,PtcMask::Ones(64,64),PtcPrepared::Centering::already_centered);
+        const auto dense=ptc_learn(p,detector_request(PtcEigensolve::full));
+        const auto candidate=ptc_learn(p,detector_request(PtcEigensolve::leading));
+        ASSERT_TRUE(candidate.converged);
+        EXPECT_EQ(candidate.initialization,dense.initialization);
+        EXPECT_EQ(candidate.basis,dense.basis);
+        const auto guarded=ptc_learn(p,detector_request(PtcEigensolve::leading_plus_four));
+        ASSERT_TRUE(guarded.converged);
+        EXPECT_EQ(guarded.initialization,dense.initialization);
+        EXPECT_EQ(guarded.basis,dense.basis);
+    }
+}
+
+TEST(PtcNumerics, DetectorLeadingModesUseAlgebraicOrderWithIndefiniteOverlap) {
+    // Six channels share two opposite samples per pair. Their 6x6 block
+    // has diagonal 10/9, off-diagonal -2, and a mode below -8.
+    PtcMatrix x=PtcMatrix::Zero(80,64);
+    PtcMask use=PtcMask::Zero(80,64);
+    int row=0;
+    for(int i=0;i<6;++i)for(int j=i+1;j<6;++j) {
+        x(row,i)=x(row+1,j)=1.;
+        x(row,j)=x(row+1,i)=-1.;
+        use(row,i)=use(row,j)=use(row+1,i)=use(row+1,j)=1;
+        row+=2;
+    }
+    for(int j=6;j<9;++j) {
+        use(row,j)=use(row+1,j)=1;
+        x(row,j)=std::sqrt(13.-j);
+        row+=2;
+    }
+    use.block(row,9,2,55).setOnes();
+    const auto p=PtcPrepared::prepare(x,use,PtcPrepared::Centering::already_centered);
+    for(auto method:{PtcEigensolve::leading,PtcEigensolve::leading_plus_four}) {
+        const auto candidate=ptc_learn(p,detector_request(method));
+        ASSERT_TRUE(candidate.converged);
+        EXPECT_TRUE(candidate.selected_eigenvalues.isApprox(Eigen::Vector3d(7.,6.,5.),1.e-10));
+        EXPECT_LT(candidate.basis.topRows(6).norm(),1.e-10);
+    }
+}
+
+// Opt in explicitly. Rotate execution order and discard one warm-up.
+// Group time includes preparation, learning and both projections.
+TEST(PtcNumerics, DISABLED_DetectorPcaTiming) {
+    constexpr PtcEigensolve solvers[]={PtcEigensolve::full,PtcEigensolve::leading,
+                                       PtcEigensolve::leading_plus_four};
+    constexpr const char *names[]={"full","three","seven"};
+    for(bool seven:{false,true})for(int d:{32,64,128,256,512}) {
+        DetectorFixture data(d,seven);
+        std::vector<double> solve[3],total[3];
+        int partial_count[3]={};
+        for(int repeat=0;repeat<10;++repeat) {
+            for(int arm=0;arm<3;++arm) {
+                const int i=(repeat+arm)%3;
+                PtcPrepared p;
+                PtcFit fit;
+                const auto start=std::chrono::steady_clock::now();
+                const auto signal=ptc_clean(data.signal,data.use,detector_request(solvers[i]),"",p,fit,
+                                            PtcPrepared::Centering::already_centered);
+                const auto response=ptc_response(p,fit,data.kernel);
+                const double ms=std::chrono::duration<double,std::milli>(
+                    std::chrono::steady_clock::now()-start).count();
+                ASSERT_TRUE(fit.converged)<<fit.stopping_reason;
+                ASSERT_EQ(signal.retained,p.eligible_count);
+                ASSERT_EQ(response.retained,p.eligible_count);
+                if(repeat==0)continue;
+                partial_count[i]+=fit.initialization.find("pairwise-covariance-leading-")==0;
+                solve[i].push_back(1000*fit.decomposition_seconds);
+                total[i].push_back(ms);
+            }
+        }
+        auto median=[](std::vector<double> v){std::sort(v.begin(),v.end());return v[v.size()/2];};
+        for(int i=0;i<3;++i) {
+            std::cout<<"input_modes="<<(seven?7:3)<<" detectors="<<d<<" requested="<<names[i]
+                     <<" partial="<<partial_count[i]<<"/9 solve_ms="<<median(solve[i])
+                     <<" group_ms="<<median(total[i])<<" group_speedup="<<median(total[0])/median(total[i])
+                     <<'\n';
+        }
+    }
 }
