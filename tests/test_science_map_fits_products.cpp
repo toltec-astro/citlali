@@ -18,6 +18,7 @@
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <cstdlib>
+#include <future>
 #include <iostream>
 
 #include <algorithm>

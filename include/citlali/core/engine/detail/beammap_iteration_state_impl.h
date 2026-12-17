@@ -33,8 +33,21 @@ void Beammap::prepare_beammap_iteration_state(bool rerun_source_aware_rtc,
     if (citlali::pipeline::mapmaking_enabled(*this) &&
         iteration_config.tolerance > 0.0 &&
         measurement_iter) {
-        omb_copy.signal = omb.signal;
-        omb_copy.weight = omb.weight;
+        // Both convergence consumers skip frozen maps. Release only their
+        // previous snapshots. The live maps are still FRUIT inputs.
+        const auto snapshot = [&](const auto &live, auto &previous) {
+            if (!detector_grouping || std::ssize(live) != converged.size()) {
+                previous = live;
+                return;
+            }
+            previous.resize(live.size());
+            for (Eigen::Index i = 0; i < converged.size(); ++i) {
+                if (converged(i)) previous[i].resize(0, 0);
+                else previous[i] = live[i];
+            }
+        };
+        snapshot(omb.signal, omb_copy.signal);
+        snapshot(omb.weight, omb_copy.weight);
     }
 
     if (citlali::pipeline::fruit_loops_config(*this).enabled) {

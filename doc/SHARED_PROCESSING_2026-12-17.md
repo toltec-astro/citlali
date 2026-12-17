@@ -69,3 +69,41 @@ masks, cuts and iteration budget fixed. Review disagreement by network
 in timestamps, support, recovered source counts, position, widths and
 flux scale before attributing any gain to processing. These software
 checks alone confer no release or integration approval.
+
+## Scan-parallel BEAM follow-up · 17 December 2026
+
+Tier 2 performance work on clean parent 273ef58a6, same execution owners and
+authorities as above. Earlier 16-thread Unity profiles (137217 and 137389,
+build run-e83e89ab7b65d2a2) spent 39.35 and 36.00 minutes respectively
+in cleaning. That includes model projection, spectral filtering, PCA,
+weighting and statistics. It does not identify any one operation as the
+cause. In both cases cleaning jumped from under 27 seconds at M0 to over
+530 seconds per measurement pass. Filtering after model subtraction held
+a single pass-wide lock throughout the spectral analysis of each scan.
+
+* In native detector BEAM each scan owns its samples, kernel, flags,
+  calibration and filter coefficients. Verify scan slots before dispatch.
+  RTCProc retains the locks on its scan-keyed summaries and operator lists.
+  Independent scans may perform their spectral work concurrently on Eigen's
+  default FFT backend. Keep the old exclusion for legacy inputs and FFTW
+  or MKL planners. Reuse FFT plans within a single line audit, never across
+  workers. Preserve contiguous runs, sample rates, all detectors, fixed
+  filters, dynamic line selection and edge guards.
+* Frozen detector maps retain their current model and map weights. Both
+  convergence consumers skip them, so release only their redundant previous
+  snapshots. Keep the complete cleaning population, including detectors
+  whose output maps froze. Removing them from a group changes its PCA.
+* Compare the six independent line injections serially and concurrently.
+  Require the same selected filters, signal, kernel, flags and weights.
+  Also check scan ownership, live frozen models, distinct network phases,
+  gap and projection controls, and the other modes in the common build.
+  No speed threshold on shared test hosts.
+* Read beammap.ptc.line_audit in citlali_profile.ecsv as wall seconds with
+  at least one scan auditing. The worker_s context sums overlapping elapsed
+  intervals, not CPU seconds. Divide worker_s by the active wall seconds
+  to estimate mean concurrency during the audit. The audit is nested in
+  beammap.ptc.cleaning. Do not sum the two. The separate
+  beammap.iteration.prepare includes buffer copies and gate setup.
+  Check total time, peak memory and output agreement at fixed workers
+  and identical inputs before adoption. Review any difference in applied
+  filters, support or detector products. Timing alone cannot qualify them.

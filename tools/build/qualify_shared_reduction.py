@@ -59,6 +59,9 @@ CASES = {
     "citlali_science_map_fits_products_test": (
         "IndependentBeamInputs.RejectsWrongAcquisitionAndKeepsNativeGaps",
         "BeamNativeProcessing.NetworkPcaProtectsNativeDiskCrossings",
+        "BeamNativeProcessing.ConcurrentLineAuditsMatchSerialScans",
+        "BeamNativeProcessing.FrozenMapsKeepLiveFeedbackWithoutOldSnapshots",
+        "BeamNativeProcessing.CleaningOwnsOneSummaryPerScan",
         "BeamNativeProcessing.NativeAndHistoricalGroupProjectionAgree",
         "BeamNativeProcessing.FullWeightsUseNativeDiskCrossings",
         "BeamNativeProcessing.FeedbackDoesNotRestoreNewlyFlaggedOrForeignSamples",

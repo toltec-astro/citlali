@@ -177,9 +177,14 @@ void Beammap::run_loop(
         citlali::pipeline::record_beammap_source_aware_rtc_if_available(
             *this, rerun_source_aware_rtc);
 
-        prepare_beammap_iteration_state(
-            rerun_source_aware_rtc, measurement_iter, first_measurement_iter,
-            detector_grouping);
+        {
+            const auto setup = citlali::pipeline::profile_stage(
+                stage_profile, "beammap.iteration.prepare", logger,
+                "iter=" + std::to_string(current_iter));
+            prepare_beammap_iteration_state(
+                rerun_source_aware_rtc, measurement_iter, first_measurement_iter,
+                detector_grouping);
+        }
 
         // cleaning (separate from mapmaking loop due to jinc mapmaking parallelization)
         run_beammap_ptc_cleaning_pass(

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+#include <iterator>
 #include <map>
 #include <vector>
 #include <string>
@@ -378,7 +380,10 @@ public:
     void write_or_clear_beammap_ptc_products_for_iter(int completed_iter,
                                                       bool keep_going,
         citlali::pipeline::StageProfileCollector &);
-    void process_beammap_ptc_scan(
+    // Steady-clock bounds of the protected line audit, one per scan.
+    using AuditInterval = std::pair<std::chrono::steady_clock::time_point,
+                                    std::chrono::steady_clock::time_point>;
+    AuditInterval process_beammap_ptc_scan(
         int scan_index, bool locator_iter, bool measurement_iter,
         bool detector_grouping,
         const std::shared_ptr<std::mutex> &ptc_line_audit_mutex);

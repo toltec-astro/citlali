@@ -1987,6 +1987,11 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
         bool cluster_recommend_notch = false;
     };
 
+    // One mutable FFT plan cache per scan audit. Eigen keys plans by
+    // length and direction, including shorter windows next to packet gaps.
+    Eigen::FFT<double> fft;
+    fft.SetFlag(Eigen::FFT<double>::HalfSpectrum);
+    fft.SetFlag(Eigen::FFT<double>::Unscaled);
     auto masked_welch_psd = [&](const Eigen::VectorXd &x,
                                 const Eigen::Array<bool, Eigen::Dynamic, 1> &valid_mask,
                                 int nw, double dt_sec) {
@@ -2050,9 +2055,6 @@ void RTCProc::capture_rtc_line_audit(tc_t &in,
         }
 
         Eigen::VectorXd accum;
-        Eigen::FFT<double> fft;
-        fft.SetFlag(Eigen::FFT<double>::HalfSpectrum);
-        fft.SetFlag(Eigen::FFT<double>::Unscaled);
         for (const auto &[i0, i1] : valid_runs) {
             const Eigen::Index seg_len = i1 - i0;
             if (seg_len < min_seg_n) {

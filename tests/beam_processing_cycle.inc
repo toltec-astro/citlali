@@ -96,6 +96,108 @@ void prepare(Beammap &beam, bool source, bool change_flagged_data) {
     }
 }
 
+TEST(BeamNativeProcessing, ConcurrentLineAuditsMatchSerialScans) {
+    // Distinct signals prevent a cross-scan summary swap from passing silently.
+    constexpr int scans = 6;
+    Beammap serial, concurrent;
+    for (auto *b : {&serial, &concurrent}) {
+        prepare(*b, true, true);
+        auto &audit = b->rtcproc.line_audit;
+        audit.max_det = 0;
+        audit.min_det_for_network = audit.notch_min_detectors = 3;
+        audit.apply_min_support_networks = 2;
+        audit.segment_sec = 1.;
+        audit.min_segment_sec = 0.5;
+        audit.apply_min_common_mode_prominence = 4.;
+        audit.apply_min_detector_frac = .5;
+        audit.cluster_tol_hz = .55;
+        b->current_iter = 2;
+        b->prepare_beammap_iteration_state(false, true, false, true);
+        for (auto &[key, values] : b->diagnostics.stats) values.setZero(columns, scans);
+        b->ptcs.assign(scans, b->ptcs0.front());
+        b->calib_scans.assign(scans, b->calib_scans0.front());
+        for (int i = 0; i < scans; ++i) {
+            auto &c = b->ptcs[i];
+            c.index.data = i;
+            for (int row = 0; row < rows; ++row) {
+                c.scans.data.row(row).array() +=
+                    12. * std::sin(2.*pi*(14.+i)*row/pt::cadence);
+            }
+        }
+    }
+    const auto lock = std::make_shared<std::mutex>();
+    const auto run = [&](Beammap &b, int i) {
+        b.process_beammap_ptc_scan(i, false, true, true, lock);
+    };
+    for (int i = 0; i < scans; ++i) run(serial, i);
+    std::vector<std::future<void>> jobs;
+    for (int i = 0; i < scans; ++i)
+        jobs.emplace_back(std::async(std::launch::async, run, std::ref(concurrent), i));
+    for (auto &job : jobs) job.get();
+    for (int i = 0; i < scans; ++i) {
+        SCOPED_TRACE(i);
+        const auto &a = serial.ptcs[i], &b = concurrent.ptcs[i];
+        EXPECT_TRUE(a.scans.data == b.scans.data);
+        EXPECT_TRUE(a.kernel.data == b.kernel.data);
+        EXPECT_TRUE(a.flags.data == b.flags.data);
+        EXPECT_TRUE(a.weights.data == b.weights.data);
+        EXPECT_TRUE(b.flags.data(pt::gap, pt::per_network));
+        const auto expected = serial.rtcproc.snapshot_notch_operator_summary(i);
+        const auto actual = concurrent.rtcproc.snapshot_notch_operator_summary(i);
+        ASSERT_EQ(expected.size(), actual.size());
+        EXPECT_TRUE(std::any_of(actual.begin(), actual.end(), [i](const auto &n) {
+            return n.stage == "line_audit_shared_post" &&
+                   std::abs(n.center_hz - (14.+i)) < .6;
+        }));
+        for (size_t j = 0; j < actual.size(); ++j) {
+            EXPECT_EQ(expected[j].stage, actual[j].stage);
+            EXPECT_EQ(expected[j].center_hz, actual[j].center_hz);
+            EXPECT_EQ(expected[j].width_hz, actual[j].width_hz);
+        }
+    }
+}
+
+TEST(BeamNativeProcessing, CleaningOwnsOneSummaryPerScan) {
+    Beammap b;
+    prepare(b, true, false);
+    b.current_iter = 2;
+    b.omb.parallel_policy = "seq";
+    b.prepare_beammap_iteration_state(false, true, false, true);
+    b.scan_in_vec = {0};
+    b.scan_out_vec.resize(1);
+    citlali::pipeline::StageProfileCollector profile;
+    b.ptcs.front().index.data = 1;
+    EXPECT_THROW(b.run_beammap_ptc_cleaning_pass(false, true, true, profile),
+                 std::logic_error);
+    EXPECT_TRUE(b.rtcproc.snapshot_notch_operator_summary(1).empty());
+    b.ptcs.front().index.data = 0;
+    b.run_beammap_ptc_cleaning_pass(false, true, true, profile);
+    EXPECT_FALSE(b.rtcproc.snapshot_notch_operator_summary(0).empty());
+    EXPECT_TRUE(b.ptcs.front().flags.data(pt::gap, pt::per_network));
+}
+
+TEST(BeamNativeProcessing, FrozenMapsKeepLiveFeedbackWithoutOldSnapshots) {
+    Beammap b;
+    prepare(b, true, false);
+    citlali::pipeline::beammap_config(b).iteration.tolerance = .03;
+    b.omb.weight = b.omb.signal;
+    b.converged.setConstant(columns, false);
+    b.prepare_beammap_iteration_state(false, true, false, true);
+    ASSERT_EQ(b.omb_copy.signal.size(), columns);
+    EXPECT_GT(b.omb_copy.signal[1].size(), 0);
+    b.converged(1) = true;
+    const auto model = b.omb.signal[1];
+    b.omb.signal[0].array() += 3.;
+    b.omb.weight[0].array() += 2.;
+    b.prepare_beammap_iteration_state(false, true, false, true);
+    EXPECT_EQ(b.omb_copy.signal[1].size(), 0);
+    EXPECT_EQ(b.omb_copy.weight[1].size(), 0);
+    EXPECT_TRUE(b.omb.signal[1] == model);
+    EXPECT_TRUE(b.omb.weight[1] == model);
+    EXPECT_TRUE(b.omb_copy.signal[0] == b.omb.signal[0]);
+    EXPECT_TRUE(b.omb_copy.weight[0] == b.omb.weight[0]);
+}
+
 TEST(BeamNativeProcessing, SavedMeasurementPassesProtectInjectedModelAcrossNotches) {
     Beammap blank, beam, sentinel;
     prepare(blank, false, false);

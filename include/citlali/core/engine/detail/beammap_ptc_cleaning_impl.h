@@ -137,7 +137,7 @@ void Beammap::apply_beammap_ptc_scan_weights(int scan_index,
         ptcs[scan_index], calib_scans[scan_index], map_grouping);
 }
 
-void Beammap::process_beammap_ptc_scan(
+Beammap::AuditInterval Beammap::process_beammap_ptc_scan(
     int scan_index, bool locator_iter, bool measurement_iter,
     bool detector_grouping,
     const std::shared_ptr<std::mutex> &ptc_line_audit_mutex) {
@@ -145,11 +145,22 @@ void Beammap::process_beammap_ptc_scan(
     const bool model_subtracted_for_ptc_line_audit =
         subtract_beammap_model_for_ptc_scan(scan_index, measurement_iter, feedback);
 
+    AuditInterval interval;
     {
-        std::lock_guard<std::mutex> lock(*ptc_line_audit_mutex);
+        // Native filters, FFTs and calibration data belong to one scan.
+        // RTCProc synchronizes its scan-keyed diagnostic maps internally.
+        // Keep serialization for the legacy path and external FFT planners.
+        std::unique_lock<std::mutex> lock(*ptc_line_audit_mutex, std::defer_lock);
+#if defined(EIGEN_FFTW_DEFAULT) || defined(EIGEN_MKL_DEFAULT)
+        lock.lock();
+#else
+        if (!ptcs[scan_index].beam_native_support) lock.lock();
+#endif
+        interval.first = std::chrono::steady_clock::now();
         apply_model_protected_ptc_line_audit(
             ptcs[scan_index], calib_scans[scan_index],
             model_subtracted_for_ptc_line_audit);
+        interval.second = std::chrono::steady_clock::now();
     }
 
     logger->info("processed time chunk processing for scan {}", scan_index + 1);
@@ -174,13 +185,24 @@ void Beammap::process_beammap_ptc_scan(
 
     logger->debug("calculating stats");
     diagnostics.calc_stats(ptcs[scan_index]);
+    return interval;
 }
 
 void Beammap::run_beammap_ptc_cleaning_pass(bool locator_iter,
                                             bool measurement_iter,
                                             bool detector_grouping,
     citlali::pipeline::StageProfileCollector &stage_profile) {
-    (void)stage_profile;
+    // The observation creates exactly one task per scan. Verify ownership
+    // before dispatch, since the summary and statistics keys are scan indices.
+    if (ptcs.size() != calib_scans.size() || scan_in_vec.size() != ptcs.size() ||
+        scan_out_vec.size() != ptcs.size())
+        throw std::logic_error("BEAM cleaning scan roster mismatch");
+    for (std::size_t i = 0; i < ptcs.size(); ++i) {
+        if (scan_in_vec[i] != static_cast<int>(i) ||
+            ptcs[i].index.data != scan_in_vec[i])
+            throw std::logic_error("BEAM cleaning scan ownership mismatch");
+    }
+    std::vector<AuditInterval> intervals(ptcs.size());
     auto ptc_line_audit_mutex = std::make_shared<std::mutex>();
 
     const auto profile_scope =
@@ -189,9 +211,26 @@ void Beammap::run_beammap_ptc_cleaning_pass(bool locator_iter,
             "iter=" + std::to_string(current_iter) +
                 " phase=" + beammap_iter_phase_name(current_iter));
     grppi::map(tula::grppi_utils::dyn_ex(omb.parallel_policy), scan_in_vec, scan_out_vec, [&](auto i) {
-        process_beammap_ptc_scan(
+        intervals[i] = process_beammap_ptc_scan(
             i, locator_iter, measurement_iter, detector_grouping,
             ptc_line_audit_mutex);
         return 0;
     });
+
+    // Union of intervals gives elapsed wall time with at least one audit
+    // active. Worker seconds overlap. Neither number is additive to cleaning.
+    if (!intervals.empty()) {
+        std::sort(intervals.begin(), intervals.end());
+        auto end = intervals.front().first;
+        std::chrono::duration<double> active{}, workers{};
+        for (const auto &[a, b] : intervals) {
+            workers += b - a;
+            if (b > end) active += b - std::max(a, end);
+            end = std::max(end, b);
+        }
+        stage_profile.record("beammap.ptc.line_audit",
+            "iter=" + std::to_string(current_iter) +
+            " scans=" + std::to_string(intervals.size()) +
+            " worker_s=" + std::to_string(workers.count()), active.count(), logger);
+    }
 }
