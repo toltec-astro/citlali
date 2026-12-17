@@ -47,7 +47,7 @@ bool Beammap::extract_empirical_template_normalized_cut(
         return false;
     }
     return beammap_empirical_template_utils::extract_normalized_cut(
-        omb.signal[map_index], row0, col0, geometry.template_radius_pix,
+        omb.signal[map_index], omb.weight[map_index], row0, col0, geometry.template_radius_pix,
         geometry.peak_radius_pix, cut, peak_amp);
 }
 

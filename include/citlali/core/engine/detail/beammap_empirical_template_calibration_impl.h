@@ -15,7 +15,8 @@ void Beammap::record_empirical_template_peak(
     const Beammap::BeammapEmpiricalTemplateGeometry &geometry) {
     const double peak_amp =
         beammap_empirical_template_utils::local_peak(
-            omb.signal[map_index], row0, col0, baseline, geometry.peak_radius_pix);
+            omb.signal[map_index], omb.weight[map_index], row0, col0,
+            baseline, geometry.peak_radius_pix);
     if (std::isfinite(peak_amp)) {
         calib.apt["map_peak_amp"](map_index) = peak_amp;
         if (std::isfinite(params(map_index, 0)) && params(map_index, 0) > 0.0) {
@@ -50,8 +51,8 @@ Beammap::BeammapTemplateFitSamples Beammap::collect_empirical_template_fit_sampl
             }
             const double row = row0 + static_cast<double>(dr);
             const double col = col0 + static_cast<double>(dc);
-            const double signal_value = beammap_empirical_template_utils::bilinear_sample(
-                omb.signal[map_index], row, col);
+            const double signal_value = beammap_empirical_template_utils::supported_signal(
+                omb.signal[map_index], omb.weight[map_index], row, col);
             const double weight_value = beammap_empirical_template_utils::bilinear_sample(
                 omb.weight[map_index], row, col);
             if (!std::isfinite(signal_value) || !std::isfinite(weight_value) || weight_value <= 0.0) {
@@ -141,7 +142,8 @@ bool Beammap::solve_empirical_template(
     }
     const double baseline =
         beammap_empirical_template_utils::edge_baseline(
-            omb.signal[map_index], row0, col0, geometry.template_radius_pix);
+            omb.signal[map_index], omb.weight[map_index], row0, col0,
+            geometry.template_radius_pix);
     if (!std::isfinite(baseline)) {
         return false;
     }

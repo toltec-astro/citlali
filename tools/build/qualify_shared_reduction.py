@@ -92,6 +92,8 @@ CASES = {
         "BeamNativePrior.ForwardLocatorUsesShiftedNetworkCrossing",
         "BeamNativePrior.ReverseLocatorUsesShiftedNetworkCrossing",
         "BeamNativeApt.CrossingsUseNetworkPointingAndEncoderElevation",
+        "BeamInterpolation.SupportedCornersUseGeometryAndKeepRealZeros",
+        "BeamInterpolation.SparseRowsKeepBackgroundPeakAndDetectorAmplitude",
     ),
 }
 PROBES = ["point-usage", "successor-no-fallback", "beam-wrong-mode", "beam-needs-packets"]

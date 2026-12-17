@@ -1,3 +1,9 @@
+## BEAM interpolation candidate — 2026-12-17
+
+[Support-aware empirical photometry](BEAM_INTERPOLATION_2026-12-17.md)
+is pending the three-band 137758 comparison. Keep experimental weighting
+disabled outside the paired replay.
+
 ## BEAM development baseline — 2026-12-17
 
 Grant adopted [guarded N+4 for detector BEAM](BEAM_PCA_2026-12-17.md)

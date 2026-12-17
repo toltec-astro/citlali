@@ -3188,4 +3188,73 @@ TEST(BeamSparseNetwork, RejectsMissingAndDuplicateClockIds) {
 
 #include "apt_crossing_fixture.inc"
 
+// The owner-run 137758 diagnostic keeps the statistical fit weights
+// unchanged and normalizes only the geometric signal coefficients.
+TEST(BeamInterpolation, SupportedCornersUseGeometryAndKeepRealZeros) {
+    using namespace beammap_empirical_template_utils;
+    Eigen::MatrixXd x(2,2), w(2,2);
+    x << 0., 8., 8., 8.;
+    w << 0., 100., 1., 1.;
+    EXPECT_DOUBLE_EQ(bilinear_sample(x, .5, .25), 5.);
+    EXPECT_DOUBLE_EQ(supported_signal(x, w, .5, .25), 8.);
+    w(0,0) = 1.;
+    EXPECT_DOUBLE_EQ(supported_signal(x, w, .5, .25), 5.);
+    EXPECT_DOUBLE_EQ(supported_signal(x, w, 0., 0.), 0.);
+    x(1,0) = std::numeric_limits<double>::quiet_NaN();
+    w(1,1) = -1.;
+    EXPECT_DOUBLE_EQ(supported_signal(x, w, .5, .25), 2.);
+    w(0,0) = 0.;
+    EXPECT_TRUE(std::isnan(supported_signal(x, w, 0., 0.)));
+    w(0,1) = std::numeric_limits<double>::infinity();
+    EXPECT_TRUE(std::isnan(supported_signal(x, w, .5, .25)));
+    w.setOnes();
+    EXPECT_TRUE(std::isnan(supported_signal(x, w, -.1, .1)));
+    EXPECT_TRUE(std::isnan(supported_signal(x, w, .2, 1.)));
+    EXPECT_TRUE(std::isnan(supported_signal(x, w, x(1,0), 0.)));
+    w.resize(1,2);
+    EXPECT_THROW(supported_signal(x, w, 0., 0.), std::invalid_argument);
+}
+
+TEST(BeamInterpolation, SparseRowsKeepBackgroundPeakAndDetectorAmplitude) {
+    Beammap beam;
+    beam.calib.n_dets = beam.map_indices.n_maps = 1;
+    beam.params = Eigen::MatrixXd::Zero(1,6);
+    beam.params.row(0).head(3) << 8., 50., 50.25;
+    beam.reset_empirical_template_calibration_columns();
+    beam.omb.signal.assign(1, Eigen::MatrixXd::Zero(101,101));
+    beam.omb.weight.assign(1, Eigen::MatrixXd::Zero(101,101));
+    auto &z = beam.omb.signal[0];
+    auto &w = beam.omb.weight[0];
+    for (int r = 0; r <= 100; r += 2) {
+        z.row(r).setConstant(3.);
+        w.row(r).setConstant(4.);
+        if (std::abs(r - 50) <= 4) {
+            z.row(r).segment(46,9).setConstant(7.);
+            z(r,50) = 11.;
+        }
+    }
+    const auto g = beam.make_empirical_template_geometry(1.);
+    Eigen::MatrixXd cut;
+    double peak = 0.;
+    ASSERT_TRUE(beam.extract_empirical_template_normalized_cut(0, g, cut, peak));
+    EXPECT_DOUBLE_EQ(peak, 8.);
+    EXPECT_DOUBLE_EQ(cut(g.center - 1, g.center), 1.);
+    EXPECT_DOUBLE_EQ(cut(g.center, g.center + 1), .5);
+    EXPECT_DOUBLE_EQ(cut(g.center, g.center + 8), 0.);
+    // 5 populated rows, each used twice, each with 9 nonzero pixels.
+    // Statistical coefficients retain the .25/.75 fractional coverage.
+    const auto samples = beam.collect_empirical_template_fit_samples(0, cut, 50.25, 50., 3., g);
+    ASSERT_EQ(samples.w.size(), 90u);
+    EXPECT_DOUBLE_EQ(samples.w.front(), 1.);
+    EXPECT_DOUBLE_EQ(samples.w.back(), 3.);
+    Beammap::BeammapTemplateFitResult fit;
+    ASSERT_TRUE(beam.solve_empirical_template(0, cut, g, fit));
+    EXPECT_NEAR(fit.amp, 8., 1e-12);
+    EXPECT_NEAR(fit.offset, 0., 1e-12);
+    EXPECT_DOUBLE_EQ(beam.calib.apt["map_peak_amp"](0), 8.);
+    w.setZero();
+    EXPECT_FALSE(beam.solve_empirical_template(0, cut, g, fit));
+    EXPECT_FALSE(beam.extract_empirical_template_normalized_cut(0, g, cut, peak));
+}
+
 #include "native_prior_test.inc"
