@@ -814,6 +814,8 @@ public:
 
     // mask radius in arcseconds
     double mask_radius_arcsec = 0.0;
+    // Resolved once before scan dispatch for native detector BEAM.
+    bool explicit_detector_centers = false;
 
     struct RemoveBadDetsWindowDiagSummary {
         int n_total_windows = 0;
@@ -869,7 +871,7 @@ public:
             if(std::isfinite(az->second(det)) && std::isfinite(el->second(det)))
                 fixed=SourceCenter{az->second(det)*ASEC_TO_RAD,el->second(det)*ASEC_TO_RAD};
         }
-        return SourceDisks::tangent_radians(radius_arcsec*ASEC_TO_RAD,current,fixed);
+        return SourceDisks::tangent_radians(radius_arcsec*ASEC_TO_RAD,current,fixed,SourceDisks::Edge::free_pixel);
     }
 
     // remove detectors with outlier weights
@@ -890,6 +892,17 @@ public:
     bool resolve_mask_center_rad(const TCData<tcdata_t, Eigen::MatrixXd> &,
                                  const calib_t &, std::string_view,
                                  Eigen::Index, double &, double &) const;
+
+    // A valid (0,0) is a physical location. Missing feedback is a separate state.
+    template<class Chunk, class Apt>
+    auto known_detector_disks(const Chunk &in, const Apt &apt, Eigen::Index d,
+                              double radius_arcsec) const {
+        double lat=0.,lon=0.;
+        std::optional<citlali::pipeline::SourceCenter> current;
+        if(resolve_mask_center_rad(in,apt,"detector",d,lat,lon))
+            current=citlali::pipeline::SourceCenter{lon,lat};
+        return detector_disks(apt,d,radius_arcsec,current);
+    }
 
     // flag a region around the center of the map or a detector-specific source prior
     template <TCDataKind tcdata_t, class calib_t>
@@ -3141,8 +3154,10 @@ auto TCProc::remove_bad_dets(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &cal
                             double source_lon = 0.0;
                             resolve_mask_center_rad(in, calib, map_grouping, det_index,
                                                     source_lat, source_lon);
-                            const auto disks=citlali::pipeline::SourceDisks::tangent_radians(
-                                mask_radius_arcsec*ASEC_TO_RAD,citlali::pipeline::SourceCenter{source_lon,source_lat});
+                            const auto disks=explicit_detector_centers
+                                ? known_detector_disks(in,calib.apt,det_index,mask_radius_arcsec)
+                                : citlali::pipeline::SourceDisks::tangent_radians(
+                                    mask_radius_arcsec*ASEC_TO_RAD,citlali::pipeline::SourceCenter{source_lon,source_lat});
                             for(Eigen::Index sample=0;sample<masked_flags.size();++sample)
                                 if(!disks.source_free(lon(sample),lat(sample)))masked_flags(sample)=true;
                             det_std_dev(k) = engine_utils::calc_std_dev(scans, masked_flags);
@@ -3402,8 +3417,10 @@ auto TCProc::mask_region(TCData<tcdata_t, Eigen::MatrixXd> &in, calib_t &calib, 
         double source_lon = 0.0;
         resolve_mask_center_rad(in, calib, map_grouping, det_index, source_lat, source_lon);
 
-        const auto disks=detector_disks(calib.apt,det_index,mask_radius_arcsec,
-            citlali::pipeline::SourceCenter{source_lon,source_lat});
+        const auto disks=explicit_detector_centers
+            ? known_detector_disks(in,calib.apt,det_index,mask_radius_arcsec)
+            : detector_disks(calib.apt,det_index,mask_radius_arcsec,
+                citlali::pipeline::SourceCenter{source_lon,source_lat});
         for(Eigen::Index j=0;j<n_pts;++j)
             if(!disks.source_free(lon(j),lat(j)))masked_flags(j,i)=true;
     }

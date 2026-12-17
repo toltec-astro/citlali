@@ -82,7 +82,7 @@ Eigen::Array<std::uint8_t,Eigen::Dynamic,1> AstRtcScheduleEvaluation::outside_so
         throw std::invalid_argument("AST source exclusion requires corrected source-offset AltAz and positive finite radius");
     const auto xy=detector_tangent_deg(x_t,y_t);
     Eigen::Array<std::uint8_t,Eigen::Dynamic,1> mask=Eigen::Array<std::uint8_t,Eigen::Dynamic,1>::Zero(xy.rows());
-    const auto disks=SourceDisks::tangent_degrees(radius);
+    const auto disks=SourceDisks::tangent_degrees(radius,SourceDisks::Edge::protected_pixel);
     for(Eigen::Index i=0;i<xy.rows();++i)
         mask[i]=disks.source_free(xy(i,0),xy(i,1));
     return mask;

@@ -78,6 +78,7 @@ CASES = {
         "BeamSparseNetwork.CorrectedEpochThenLookupReachesPixelsOnBothSlews",
         "BeamPointingOffset.ShiftedLookupRespectsTrajectoryAndPointingOffsetSupport",
         "BeamPointingOffset.PcaAndFullWeightExcludeShiftedDisk",
+        "BeamPointingOffset.ExplicitCentersDistinguishUnknownFromOrigin",
         "BeamPointingOffset.FruitSubtractsAndRestoresAtShiftedCrossings",
         "BeamPointingOffset.DetectorTodRecordsShiftAndUnmodifiedNativeClock",
         "BeamNativePrior.ForwardLocatorUsesShiftedNetworkCrossing",

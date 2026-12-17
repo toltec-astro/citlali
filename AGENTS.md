@@ -169,6 +169,12 @@ package index, but contract work does not silently edit the application tree.
 
 ## Architectural Rules
 
+- Follow [ADR 0025](doc/adr/0025-shared-scientific-operations.md). Every
+  scientific operation used by multiple modes has one implementation owner.
+  Declare mode differences in effective plans, explain the science, and
+  include regression tests at each consumer. Audit all three modes when
+  changing a shared operation.
+
 - Keep Citlali reductions self-contained in C++ from resolved inputs to
   required products. Python may prepare declared inputs, launch Citlali and
   independently assess outputs. Keep scientific decisions inside the native

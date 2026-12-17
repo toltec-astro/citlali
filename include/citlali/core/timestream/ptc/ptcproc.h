@@ -125,6 +125,12 @@ public:
     double lower_weight_factor, upper_weight_factor;
     // weight type (full, approximate, const)
     std::string weighting_type;
+
+    // Resolve at the pass boundary, including when reusing a processor.
+    // Other groupings use their existing map-relative source definition.
+    void configure_beam_source_protection(bool detector_grouping, bool native_support) {
+        explicit_detector_centers = detector_grouping && native_support;
+    }
     // source exclusion radius used only for full-weight variance estimation
     double source_mask_radius_arcsec = 0.0;
     // bounds for the dimensionless residual-variance correction in hybrid weighting
@@ -2510,7 +2516,9 @@ void PTCProc::calc_weights(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, apt_typ
                 std::optional<citlali::pipeline::SourceCenter> current;
                 if(feedback)current=citlali::pipeline::SourceCenter{
                     fruit_loops_source_lon(map),fruit_loops_source_lat(map)};
-                const auto disks=detector_disks(apt,i,source_mask_radius_arcsec,current);
+                const auto disks=explicit_detector_centers
+                    ? known_detector_disks(in,apt,i,source_mask_radius_arcsec)
+                    : detector_disks(apt,i,source_mask_radius_arcsec,current);
                 if (disks.active()) {
                     Eigen::Matrix<bool, Eigen::Dynamic, 1> weight_flags = base_flags;
                     auto [lat, lon] = engine_utils::detector_sample_pointing(
@@ -4407,8 +4415,10 @@ void PTCProc::append_diag_to_netcdf(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in
                     double source_lon = 0.0;
                     resolve_mask_center_rad(in, calib, active_map_grouping, det_index,
                                             source_lat, source_lon);
-                    const auto disks=citlali::pipeline::SourceDisks::tangent_radians(
-                        mask_radius_arcsec*ASEC_TO_RAD,citlali::pipeline::SourceCenter{source_lon,source_lat});
+                    const auto disks=explicit_detector_centers
+                        ? known_detector_disks(in,calib.apt,det_index,mask_radius_arcsec)
+                        : citlali::pipeline::SourceDisks::tangent_radians(
+                            mask_radius_arcsec*ASEC_TO_RAD,citlali::pipeline::SourceCenter{source_lon,source_lat});
                     for(Eigen::Index sample=0;sample<masked_flags.size();++sample)
                         if(!disks.source_free(lon(sample),lat(sample)))masked_flags(sample)=true;
                     flags = masked_flags;

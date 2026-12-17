@@ -5,9 +5,13 @@ at `2f4b2b5a89b343aa7ae28d68a9d8add508c99103` after Unity job 3299724.
 Leave `BEAM_PCA_BENCHMARK` unset in ordinary runs. At rank three with
 at least 64 active detectors, request seven and remove three. Retain the
 full solver for smaller groups, other ranks and failed numerical checks.
-The separate protection and weighting trials keep their frozen full-solve
-control. Their scientific choices remain open. This decision covers BEAM
-development only.
+Grant adopted [explicit source protection](BEAM_PROTECTION_WEIGHTING_2026-12-17.md)
+for native detector BEAM after Unity job 3305317. Keep existing full
+variance weighting. The experimental reference cap stays on its trial branch.
+[ADR 0025](adr/0025-shared-scientific-operations.md) records common ownership.
+The separate N+4 and protection comparisons used different solver settings.
+Shared tests and a matched replay of this combined source remain pending.
+This is a development baseline, not a production qualification.
 
 ## Shared processing development candidate — 2026-12-17
 

@@ -1,5 +1,36 @@
 namespace {
 
+TEST(BeamPointingOffset, ExplicitCentersDistinguishUnknownFromOrigin) {
+    using namespace beam_processing_ptc_test;
+    for(int direction:{-1,1}) {
+        Beammap beam;
+        Ptc c;
+        auto expected=configure(beam,c,direction,false,samples,.016384);
+        auto &p=beam.ptcproc;
+        p.configure_beam_source_protection(true, bool(c.beam_native_support));
+        auto mask=[&] {return p.mask_region(c,beam.calib,"altaz","detector",samples,2*per_network,0);};
+        EXPECT_TRUE((mask().array()==expected.array()).all());
+        p.fruit_loops_source_valid.setZero();
+        auto fixed=mask();
+        EXPECT_TRUE(fixed(registered_edge,0));
+        EXPECT_FALSE(fixed(feedback_edge,0));
+        beam.calib.apt.erase(independent_beam::center_az);
+        beam.calib.apt.erase(independent_beam::center_el);
+        const auto unknown=mask();
+        EXPECT_TRUE((unknown.array()==c.flags.data.array()).all());
+        p.configure_beam_source_protection(false, true);
+        EXPECT_FALSE(p.explicit_detector_centers);
+        p.configure_beam_source_protection(true, false);
+        EXPECT_FALSE(p.explicit_detector_centers);
+        const auto historical=mask();
+        EXPECT_GT(historical.count(),unknown.count());
+        p.configure_beam_source_protection(true, bool(c.beam_native_support));
+        p.fruit_loops_source_valid.setOnes();
+        p.fruit_loops_source_lon.setZero();
+        EXPECT_TRUE((mask().array()==historical.array()).all());
+    }
+}
+
 TEST(BeamPointingOffset, ForwardSlewProjectsShiftedNativeSamples) {
     // 100 arcsec/s at 0.1 arcsec/pixel. Two detector samples are 16.384 ms.
     // Phases -2/+3 ms map to +14/+19 pixels, the next NW0 occurrence to +23.

@@ -1,5 +1,11 @@
 # Citlali Architecture
 
+## Scientific operations across modes
+
+[ADR 0025](adr/0025-shared-scientific-operations.md) requires a single owner
+for each operation used by multiple modes. Keep the choice of estimator,
+input domain and product distinct from the implementation of the operation.
+
 ## Reduction boundary across modes
 
 The [native reduction rule](adr/0024-native-reduction-boundary.md) governs new

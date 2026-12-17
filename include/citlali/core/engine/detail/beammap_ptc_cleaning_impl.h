@@ -205,6 +205,17 @@ void Beammap::run_beammap_ptc_cleaning_pass(bool locator_iter,
             ptcs[i].index.data != scan_in_vec[i])
             throw std::logic_error("BEAM cleaning scan ownership mismatch");
     }
+    const bool native_support = !ptcs.empty() && bool(ptcs.front().beam_native_support);
+    for (const auto &chunk : ptcs) {
+        if (bool(chunk.beam_native_support) != native_support)
+            throw std::logic_error("Inconsistent BEAM native support across scans");
+    }
+    ptcproc.configure_beam_source_protection(detector_grouping, native_support);
+    logger->info("BEAM pass={} source_protection={} cleaning_radius_arcsec={} "
+                 "weight_radius_arcsec={} reference_cap=off",
+                 current_iter, ptcproc.explicit_detector_centers
+                    ? "registered_or_feedback_v1" : "legacy_map_center",
+                 ptcproc.mask_radius_arcsec, ptcproc.source_mask_radius_arcsec);
     // An explicit benchmark uses this same executable for both arms.
     // Normal BEAM never opens a group trace.
     const auto *arm=std::getenv("BEAM_PCA_BENCHMARK");

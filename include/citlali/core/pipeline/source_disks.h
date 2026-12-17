@@ -12,15 +12,16 @@ class SourceDisks {
 public:
     enum class Edge { protected_pixel, free_pixel };
 
-    static SourceDisks tangent_arcseconds(double radius_arcsec) {
-        return SourceDisks(radius_arcsec, 1., SourceCenter{0.,0.}, {}, Edge::protected_pixel);
+    static SourceDisks tangent_arcseconds(double radius_arcsec,Edge edge=Edge::protected_pixel) {
+        return SourceDisks(radius_arcsec, 1., SourceCenter{0.,0.}, {}, edge);
     }
-    static SourceDisks tangent_degrees(double radius_arcsec) {
-        return SourceDisks(radius_arcsec, 3600., SourceCenter{0.,0.}, {}, Edge::protected_pixel);
+    static SourceDisks tangent_degrees(double radius_arcsec,Edge edge=Edge::protected_pixel) {
+        return SourceDisks(radius_arcsec, 3600., SourceCenter{0.,0.}, {}, edge);
     }
     static SourceDisks tangent_radians(double radius_rad,
-            std::optional<SourceCenter> current, std::optional<SourceCenter> registered={}) {
-        return SourceDisks(radius_rad, 1., current, registered, Edge::free_pixel);
+            std::optional<SourceCenter> current, std::optional<SourceCenter> registered={},
+            Edge edge=Edge::free_pixel) {
+        return SourceDisks(radius_rad, 1., current, registered, edge);
     }
     bool active() const { return radius_>0 && (current_ || registered_); }
     bool source_free(double az,double el) const {
