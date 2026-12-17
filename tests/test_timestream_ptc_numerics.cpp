@@ -189,7 +189,7 @@ void compare_detector_fit(const PtcPrepared &p,const PtcMatrix &kernel,
 }
 
 TEST(PtcNumerics, DetectorLeadingModesPreserveMaskedSignalAndKernel) {
-    for(bool seven:{false,true})for(int d:{32,64,128,256}) {
+    for(bool seven:{false,true})for(int d:{32,64,128,256,512}) {
         SCOPED_TRACE(d);
         SCOPED_TRACE(seven);
         DetectorFixture data(d,seven);
@@ -207,6 +207,13 @@ TEST(PtcNumerics, DetectorLeadingModesPreserveMaskedSignalAndKernel) {
         }
         const auto group=ptc_detector_group(data.signal,(data.use==0).matrix(),
                                              Eigen::VectorXd::Zero(d),3,data.kernel);
+        const auto control=ptc_detector_group(data.signal,(data.use==0).matrix(),
+                    Eigen::VectorXd::Zero(d),3,data.kernel,PtcEigensolve::full);
+        EXPECT_STREQ(control.stats.route,"dense");
+        EXPECT_EQ(group.stats.supplied,d);
+        EXPECT_EQ(group.stats.active,d);
+        EXPECT_EQ(group.stats.eligible,p.eligible_count);
+        if(seven)EXPECT_STREQ(group.stats.route,d<64 ? "dense" : "seven");
         EXPECT_TRUE(group.eigenvalues.isApprox(dense.selected_eigenvalues,1.e-10));
         EXPECT_TRUE(std::isnan(group.signal(37,0)));
         EXPECT_TRUE(std::isnan(group.response(37,0)));
@@ -214,6 +221,10 @@ TEST(PtcNumerics, DetectorLeadingModesPreserveMaskedSignalAndKernel) {
         const auto response=ptc_response(p,dense,data.kernel);
         const PtcMatrix cleaned=(data.use!=0).select(group.signal,0.);
         const PtcMatrix projected=(data.use!=0).select(group.response,0.);
+        const PtcMatrix reference=(data.use!=0).select(control.signal,0.);
+        const PtcMatrix reference_kernel=(data.use!=0).select(control.response,0.);
+        EXPECT_TRUE(cleaned.isApprox(reference,1.e-9));
+        EXPECT_TRUE(projected.isApprox(reference_kernel,1.e-9));
         EXPECT_TRUE(cleaned.isApprox(clean.values,1.e-9));
         EXPECT_TRUE(projected.isApprox(response.values,1.e-9));
     }

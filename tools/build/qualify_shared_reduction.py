@@ -46,6 +46,11 @@ CASES = {
         "PointPartialWindow.DefaultOnlyForOrdinaryTwoMillimeterPoint",
         "PointBandSupport.StrictThresholdAndUnclassifiedFaultsAreIndependent",
     ),
+    "citlali_ptc_numerics_test": (
+        "PtcNumerics.DetectorLeadingModesPreserveMaskedSignalAndKernel",
+        "PtcNumerics.DetectorCutoffTiesAndEmptyPowerUseOriginalSolver",
+        "PtcNumerics.DetectorLeadingModesUseAlgebraicOrderWithIndefiniteOverlap",
+    ),
     "citlali_ptc_inverse_noise_test": (
         "SharedProcessing.MaskedDetectorProjectionMatchesIndependentCovariance",
         "SharedProcessing.CompleteDataAgreeAcrossProjectionPolicies",

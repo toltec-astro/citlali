@@ -10,6 +10,8 @@
 #include <citlali/core/pipeline/output_policy.h>
 #include <citlali/core/pipeline/reduction_config_accessors.h>
 #include <citlali/core/pipeline/stage_profile.h>
+#include <fstream>
+#include <iomanip>
 
 bool Beammap::subtract_beammap_model_for_ptc_scan(
     int scan_index, bool measurement_iter, citlali::pipeline::DetectorFruit &feedback) {
@@ -140,7 +142,8 @@ void Beammap::apply_beammap_ptc_scan_weights(int scan_index,
 Beammap::AuditInterval Beammap::process_beammap_ptc_scan(
     int scan_index, bool locator_iter, bool measurement_iter,
     bool detector_grouping,
-    const std::shared_ptr<std::mutex> &ptc_line_audit_mutex) {
+    const std::shared_ptr<std::mutex> &ptc_line_audit_mutex,
+    citlali::pipeline::PtcEigensolve solver) {
     citlali::pipeline::DetectorFruit feedback;
     const bool model_subtracted_for_ptc_line_audit =
         subtract_beammap_model_for_ptc_scan(scan_index, measurement_iter, feedback);
@@ -168,7 +171,7 @@ Beammap::AuditInterval Beammap::process_beammap_ptc_scan(
         citlali::pipeline::active_map_grouping_name(*this);
     ptcproc.run(
         ptcs[scan_index], ptcs[scan_index], calib_scans[scan_index],
-        telescope.pixel_axes, map_grouping);
+        telescope.pixel_axes, map_grouping, solver);
 
     restore_beammap_model_for_ptc_scan(scan_index, measurement_iter, feedback);
     remove_bad_beammap_dets_for_scan(scan_index, locator_iter, detector_grouping);
@@ -202,6 +205,16 @@ void Beammap::run_beammap_ptc_cleaning_pass(bool locator_iter,
             ptcs[i].index.data != scan_in_vec[i])
             throw std::logic_error("BEAM cleaning scan ownership mismatch");
     }
+    // An explicit benchmark uses this same executable for both arms.
+    // Normal BEAM never opens a group trace.
+    const auto *arm=std::getenv("BEAM_PCA_BENCHMARK");
+    auto solver=citlali::pipeline::PtcEigensolve::leading_plus_four;
+    if(arm) {
+        if(ptcs.empty() || !ptcs.front().beam_native_support ||
+           (std::string(arm)!="full" && std::string(arm)!="seven"))
+            throw std::invalid_argument("Expected native BEAM PCA benchmark full or seven");
+        if(std::string(arm)=="full")solver=citlali::pipeline::PtcEigensolve::full;
+    }
     std::vector<AuditInterval> intervals(ptcs.size());
     auto ptc_line_audit_mutex = std::make_shared<std::mutex>();
 
@@ -213,9 +226,31 @@ void Beammap::run_beammap_ptc_cleaning_pass(bool locator_iter,
     grppi::map(tula::grppi_utils::dyn_ex(omb.parallel_policy), scan_in_vec, scan_out_vec, [&](auto i) {
         intervals[i] = process_beammap_ptc_scan(
             i, locator_iter, measurement_iter, detector_grouping,
-            ptc_line_audit_mutex);
+            ptc_line_audit_mutex,solver);
         return 0;
     });
+
+    if(arm) {
+        const auto profile=stage_profile.output_path();
+        if(profile.empty())throw std::runtime_error("Missing PCA benchmark profile directory");
+        std::ofstream out;
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(std::filesystem::path(profile).parent_path() /
+                 ("beam-pca-"+std::to_string(current_iter)+".tsv"));
+        out<<"arm\tpass\tscan_index\tnw\tband\tgrouping\tgroup_key\tsupplied\tactive\teligible"
+              "\tcut\trank\troute\tsolve_s\tgroup_s\n"<<std::setprecision(17);
+        for(std::size_t i=0;i<ptcs.size();++i) {
+            for(const auto &g:ptcproc.snapshot_pca_realization_summary(i)) {
+                const auto &s=g.stats;
+                out<<arm<<'\t'<<current_iter<<'\t'<<i<<'\t'<<g.network<<'\t'
+                   <<g.array_index<<'\t'<<g.grouping<<'\t'<<g.group_key<<'\t'
+                   <<s.supplied<<'\t'<<s.active<<'\t'<<s.eligible<<'\t'
+                   <<g.configured_cut<<'\t'<<g.applied_cut<<'\t'<<s.route<<'\t'
+                   <<s.solve_s<<'\t'<<s.group_s<<'\n';
+            }
+        }
+        out.close();
+    }
 
     // Union of intervals gives elapsed wall time with at least one audit
     // active. Worker seconds overlap. Neither number is additive to cleaning.

@@ -62,6 +62,11 @@ double objective(const PtcPrepared &p,const Eigen::MatrixXd &b,const Eigen::Matr
 // The detector-map projection needs only the largest algebraic modes.
 // Pairwise normalization can give a negative eigenvalue of large magnitude.
 // A successful iteration alone cannot rule out a missed leading direction.
+bool try_partial(const PtcSolverRequest &r,Eigen::Index size) {
+    return r.eigensolve!=PtcEigensolve::full &&
+           r.projection==PtcProjection::masked_orthogonal && r.rank==3 && size>=64;
+}
+
 bool leading_three(const Eigen::MatrixXd &covariance,PtcFit &out) {
     Eigen::MatrixXd a=covariance.selfadjointView<Eigen::Lower>();
     const double scale=a.cwiseAbs().maxCoeff();
@@ -135,9 +140,7 @@ void initialize(const PtcPrepared &p,PtcFit &out) {
     }
     out.covariance_seconds=seconds(started);const auto eig_at=Clock::now();
     if(!covariance.allFinite())throw std::runtime_error("covariance-nonfinite");
-    if(out.request.eigensolve!=PtcEigensolve::full &&
-       out.request.projection==PtcProjection::masked_orthogonal &&
-       out.request.rank==3 && covariance.rows()>=64 && leading_three(covariance,out)) {
+    if(try_partial(out.request,covariance.rows()) && leading_three(covariance,out)) {
         out.decomposition_seconds=seconds(eig_at);
         return;
     }
@@ -333,7 +336,8 @@ PtcApplied ptc_response(const PtcPrepared &p,const PtcFit &fit,const PtcMatrix &
 }
 PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
     const Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> &excluded,
-    const Eigen::VectorXd &detector_flags,Eigen::Index cut,Eigen::MatrixXd response) {
+    const Eigen::VectorXd &detector_flags,Eigen::Index cut,Eigen::MatrixXd response,PtcEigensolve solver) {
+    const auto started=Clock::now();
     const auto rows=signal.rows(),cols=signal.cols();
     if(rows<=0 || cols<=0 || excluded.rows()!=rows || excluded.cols()!=cols ||
        detector_flags.size()!=cols || cut<0 ||
@@ -344,6 +348,8 @@ PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
     for(Eigen::Index d=0;d<cols;++d)
         if(detector_flags[d]==0 && rows-excluded.col(d).count()>1)active.push_back(d);
     const Eigen::Index n=static_cast<Eigen::Index>(active.size());
+    out.stats.supplied=cols;
+    out.stats.active=n;
     if(n<2 || !cut)return out;
     PtcMatrix values(rows,n),kernel;
     if(out.response.size())kernel.resize(rows,n);
@@ -357,7 +363,7 @@ PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
     PtcSolverRequest request;
     request.method=PtcMethod::pairwise_covariance;
     request.projection=PtcProjection::masked_orthogonal;
-    request.eigensolve=PtcEigensolve::leading_plus_four;
+    request.eigensolve=solver;
     request.rank=static_cast<int>(std::min(cut,n-1));
     PtcPrepared prepared;
     PtcFit fit;
@@ -377,6 +383,12 @@ PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
             if(kernel.size())out.response(t,d)=response_fit.values(t,j);
         }
     }
+    out.stats.eligible=prepared.eligible_count;
+    out.stats.solve_s=fit.decomposition_seconds;
+    out.stats.group_s=seconds(started);
+    out.stats.route=!try_partial(request,n) ? "dense" :
+        fit.initialization=="pairwise-covariance-eigenspace-v1" ? "fallback" :
+        solver==PtcEigensolve::leading_plus_four ? "seven" : "three";
     return out;
 }
 } // namespace citlali::pipeline

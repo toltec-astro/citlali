@@ -87,6 +87,14 @@ TEST(BeamNativeProcessing, NativeAndHistoricalGroupProjectionAgree) {
     p.run(historical,historical,control,"altaz","detector");
     p.mask_radius_arcsec=15.;
     p.run(native,native,beam.calib,"altaz","detector");
+    const auto groups=p.snapshot_pca_realization_summary(native.index.data);
+    ASSERT_EQ(groups.size(),2u);
+    for(int i=0;i<2;++i) {
+        EXPECT_EQ(groups[i].network,i);
+        EXPECT_EQ(groups[i].stats.supplied,per_network);
+        EXPECT_EQ(groups[i].stats.active,per_network);
+        EXPECT_STREQ(groups[i].stats.route,"dense");
+    }
     EXPECT_LT((native.scans.data-historical.scans.data).cwiseAbs().maxCoeff(),1.e-7);
     EXPECT_LT((native.kernel.data-historical.kernel.data).cwiseAbs().maxCoeff(),1.e-7);
 }

@@ -84,6 +84,8 @@ public:
         Eigen::Index forced_limit_index = -1;
         std::string eigenvalue_digest;
         std::string eigenvector_digest;
+        Eigen::Index network = -1;
+        citlali::pipeline::PtcGroupStats stats{};
     };
 
     struct MeanRealizationSummary {
@@ -443,7 +445,8 @@ public:
     // run main processing stage
     template <class calib_type>
     void run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &, TCData<TCDataKind::PTC, Eigen::MatrixXd> &,
-             calib_type &, std::string, std::string);
+             calib_type &, std::string, std::string,
+             citlali::pipeline::PtcEigensolve solver=citlali::pipeline::PtcEigensolve::leading_plus_four);
 
     template <class calib_type>
     void apply_second_pass_local(TCData<TCDataKind::PTC, Eigen::MatrixXd> &, calib_type &,
@@ -777,7 +780,8 @@ void PTCProc::subtract_mean(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in,
 
 template <class calib_type>
 void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKind::PTC, Eigen::MatrixXd> &out,
-                  calib_type &calib, std::string pixel_axes, std::string map_grouping) {
+                  calib_type &calib, std::string pixel_axes, std::string map_grouping,
+                  citlali::pipeline::PtcEigensolve solver) {
 
     Eigen::Index n_pts = in.scans.data.rows();
     Eigen::Index n_dets = in.scans.data.cols();
@@ -1010,7 +1014,7 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                                 const auto result=citlali::pipeline::ptc_detector_group(
                                     in_scans_sub,flags_sub,apt_flags_sub,cut,
                                     in.kernel.data.size() ? extract_scans_cols(
-                                        in.kernel.data.middleCols(start_index,n_dets),cols) : Eigen::MatrixXd{});
+                                        in.kernel.data.middleCols(start_index,n_dets),cols) : Eigen::MatrixXd{},solver);
                                 scatter_cols(out_scans_block,result.signal,cols);
                                 if(result.response.size()) {
                                     auto block=out.kernel.data.middleCols(start_index,n_dets);
@@ -1019,7 +1023,7 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                                 pca_realizations.push_back(PCARealizationSummary{
                                     effective_group,gidx,arr_index,cut,result.basis.cols(),-1,
                                     ptc_realization_matrix_digest(result.eigenvalues),
-                                    ptc_realization_matrix_digest(result.basis)});
+                                    ptc_realization_matrix_digest(result.basis),key,result.stats});
                                 continue;
                             }
                             auto [evals, evecs] = cleaner_local.calc_eig_values<timestream::Cleaner::SpectraBackend>(
@@ -1134,14 +1138,14 @@ void PTCProc::run(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, TCData<TCDataKin
                         Eigen::MatrixXd kernel;
                         if(in.kernel.data.size())kernel=in.kernel.data.middleCols(start_index,n_dets);
                         const auto result=citlali::pipeline::ptc_detector_group(
-                            in_scans_block,masked_flags,apt_flags,baseline_k,std::move(kernel));
+                            in_scans_block,masked_flags,apt_flags,baseline_k,std::move(kernel),solver);
                         out_scans_block=result.signal;
                         if(result.response.size())
                             out.kernel.data.middleCols(start_index,n_dets)=result.response;
                         pca_realizations.push_back(PCARealizationSummary{
                             effective_group,key,arr_index,baseline_k,result.basis.cols(),-1,
                             ptc_realization_matrix_digest(result.eigenvalues),
-                            ptc_realization_matrix_digest(result.basis)});
+                            ptc_realization_matrix_digest(result.basis),key,result.stats});
                         continue;
                     }
                     Eigen::Index solve_n_eig = baseline_k;

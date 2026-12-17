@@ -101,13 +101,23 @@ PtcApplied ptc_clean(const PtcMatrix &,const PtcMask &,PtcSolverRequest,
 // Detector-map adapter. Signal and optional kernel have already had the
 // off-source mean removed before correlation grouping. A true exclusion
 // protects a sample from projection without deciding map validity.
+// One invocation after group formation. Active counts only columns in
+// the actual covariance. Durations are overlapping scan-worker seconds.
+struct PtcGroupStats {
+    Eigen::Index supplied=0, active=0;
+    std::size_t eligible=0;
+    double solve_s=0., group_s=0.;
+    const char *route="skipped";
+};
 struct PtcDetectorGroup {
     Eigen::MatrixXd signal,response,basis;
     Eigen::VectorXd eigenvalues;
+    PtcGroupStats stats{};
 };
 PtcDetectorGroup ptc_detector_group(const Eigen::MatrixXd &signal,
     const Eigen::Matrix<bool,Eigen::Dynamic,Eigen::Dynamic> &excluded,
-    const Eigen::VectorXd &detector_flags,Eigen::Index cut,Eigen::MatrixXd response);
+    const Eigen::VectorXd &detector_flags,Eigen::Index cut,Eigen::MatrixXd response,
+    PtcEigensolve solver=PtcEigensolve::leading_plus_four);
 // Apply the same frozen local linear operator to an explicit CAL-grid response.
 // No subtraction of the signal mean, no response-derived admission or relearning.
 PtcApplied ptc_response(const PtcPrepared &,const PtcFit &,const PtcMatrix &response);
