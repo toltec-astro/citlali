@@ -413,7 +413,7 @@ citlali::session::ReductionResult run_reduction_processor_session(
                 citlali::pipeline::NativeConsumerRoute::native_required) {
             citlali::pipeline::write_final_product_index_file(
                 engine.output_paths.redu_dir_name,
-                result.provenance_artifacts);
+                result.provenance_artifacts, citlali::pipeline::product_index_workers(engine));
             logger->info(
                 "published checksum-bearing native reduction index: {}",
                 (std::filesystem::path{

@@ -6,6 +6,7 @@
 #include <citlali/core/pipeline/reduction_config_accessors.h>
 #include <citlali/core/pipeline/weight_validation_lifecycle.h>
 #include <citlali/core/error/error.h>
+#include <chrono>
 
 namespace citlali::pipeline {
 
@@ -130,8 +131,15 @@ void finalize_iteration_outputs(TodProc &todproc, const Logger &logger) {
 
     finalize_fruit_loop_iteration(engine, logger);
 
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
     make_reduction_iteration_index_file(todproc, logger);
+    const auto indexed = Clock::now();
     write_iteration_restart_checkpoint_if_needed(engine, logger);
+    const auto done = Clock::now();
+    logger->info("iteration publication index_s={} checkpoint_s={}",
+                 std::chrono::duration<double>(indexed - start).count(),
+                 std::chrono::duration<double>(done - indexed).count());
     advance_fruit_loop_iteration(engine);
 }
 

@@ -12,9 +12,12 @@
 #include <citlali/core/pipeline/raw_timestream_policy.h>
 #include <citlali/core/pipeline/reduction_config_accessors.h>
 #include <citlali/core/pipeline/science_map_identity.h>
+#include <citlali/core/pipeline/runtime_policy.h>
+#include <citlali/core/pipeline/scan_diagnostic_policy.h>
 #include <citlali/core/pipeline/stage_profile.h>
 #include <citlali/core/pipeline/timestream_output_provenance.h>
 
+#include <cstdlib>
 #include <stdexcept>
 
 namespace citlali::engine_detail {
@@ -181,35 +184,30 @@ void setup_observation_tod_output_files(
     else if (!engine.diagnostics.write_evals) {
         engine.ptcproc.cleaner.n_calc = 0;
     }
-
-    citlali::pipeline::write_timestream_output_provenance_file(engine);
-    engine.logger->info(
-        "timestream output provenance sidecar: {}",
-        citlali::pipeline::timestream_output_provenance_path(
-            engine.output_paths.obsnum_dir_name)
-            .string());
 }
 
 template <class EngineT>
 void create_observation_diagnostic_files(
     EngineT &engine, citlali::pipeline::StageProfileCollector &stage_profile) {
-    (void)stage_profile;
+    bool native_required = false;
     if constexpr (citlali::pipeline::has_raw_timestream_plan_v<EngineT>) {
         const auto &plan = citlali::pipeline::raw_timestream_plan(engine);
-        if (plan.observation &&
+        native_required = plan.observation &&
             plan.observation->native_consumer_route ==
-                citlali::pipeline::NativeConsumerRoute::native_required) {
-            engine.output_paths.rtcdiag_filename.clear();
-            engine.output_paths.ptcdiag_filename.clear();
-            return;
-        }
+                citlali::pipeline::NativeConsumerRoute::native_required;
     }
-    {
+    const auto chosen = citlali::pipeline::scan_diagnostic_policy(
+        citlali::pipeline::runtime_reduction_type(engine), native_required,
+        std::getenv("CITLALI_SCAN_DIAGNOSTICS"));
+    // Ordered writers and expected counts derive from these paths.
+    engine.output_paths.rtcdiag_filename.clear();
+    engine.output_paths.ptcdiag_filename.clear();
+    if (chosen.rtc) {
         auto profile_scope = citlali::pipeline::profile_stage(stage_profile,
             "observation.setup.create_rtcdiag_file", engine.logger);
         engine.create_rtcdiag_file();
     }
-    {
+    if (chosen.ptc) {
         auto profile_scope = citlali::pipeline::profile_stage(stage_profile,
             "observation.setup.create_ptcdiag_file", engine.logger);
         engine.create_ptcdiag_file();
@@ -263,6 +261,10 @@ void Engine::obsnum_setup(
         *this, stage_profile);
     citlali::engine_detail::create_observation_diagnostic_files(
         *this, stage_profile);
+    citlali::pipeline::write_timestream_output_provenance_file(*this);
+    logger->info("timestream output provenance sidecar: {}",
+                 citlali::pipeline::timestream_output_provenance_path(
+                     output_paths.obsnum_dir_name).string());
     citlali::engine_detail::log_observation_cli_summary(
         *this, stage_profile);
     citlali::engine_detail::setup_observation_stats_buffers(

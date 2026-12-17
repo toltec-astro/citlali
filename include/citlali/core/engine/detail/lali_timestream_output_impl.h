@@ -54,7 +54,7 @@ bool Lali::write_lali_rtc_outputs(
             return false;
         }
     }
-    if (output_flags.write_rtc || output_flags.write_rtcdiag) {
+    if (output_flags.release_scan_cache || output_flags.write_rtc || output_flags.write_rtcdiag) {
         rtcproc.clear_cached_diagnostics(ptcdata.index.data);
     }
     return true;
@@ -95,7 +95,7 @@ bool Lali::write_lali_ptc_outputs(
             return false;
         }
     }
-    if (output_flags.write_ptc || output_flags.write_ptcdiag) {
+    if (output_flags.release_scan_cache || output_flags.write_ptc || output_flags.write_ptcdiag) {
         ptcproc.clear_cached_diagnostics(ptcdata.index.data);
     }
     return true;

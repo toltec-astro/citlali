@@ -1,5 +1,7 @@
 #include <citlali/core/pipeline/iteration_lifecycle.h>
 #include <citlali/core/pipeline/product_index_file.h>
+#include <citlali/core/pipeline/scan_diagnostic_policy.h>
+#include <chrono>
 #include <citlali/core/pipeline/raw_timestream_execution_plan.h>
 
 #include <gtest/gtest.h>
@@ -18,6 +20,49 @@ std::string read_text(const std::filesystem::path &path) {
         throw std::runtime_error("failed to read test publication");
     }
     return {std::istreambuf_iterator<char>{input}, {}};
+}
+
+TEST(SciAlignNativePublication, ScanDiagnosticsAreExplicitAndRespectNativeRoute) {
+    using Mode = citlali::config::ReductionType;
+    using citlali::pipeline::scan_diagnostic_policy;
+    for (const auto mode : {Mode::beammap, Mode::pointing, Mode::science}) {
+        const auto defaults = scan_diagnostic_policy(mode, false, nullptr);
+        EXPECT_FALSE(defaults.rtc || defaults.ptc);
+        for (const auto *value : {"off", "rtc", "ptc", "all"}) {
+            const auto policy = scan_diagnostic_policy(mode, false, value);
+            const std::string choice(value);
+            EXPECT_EQ(policy.rtc, choice == "rtc" || choice == "all");
+            EXPECT_EQ(policy.ptc, choice == "ptc" || choice == "all");
+            const auto native = scan_diagnostic_policy(mode, true, value);
+            EXPECT_FALSE(native.rtc || native.ptc);
+        }
+        EXPECT_THROW(scan_diagnostic_policy(mode, false, "typo"), std::invalid_argument);
+    }
+    const auto oof = scan_diagnostic_policy(Mode::oof, false, nullptr);
+    EXPECT_TRUE(oof.rtc && oof.ptc);
+}
+
+TEST(SciAlignNativePublication, ParallelIndexMatchesSerialAndRehashesReplacements) {
+    namespace fs = std::filesystem;
+    using citlali::pipeline::make_product_index_node;
+    const auto root = fs::temp_directory_path() /
+        ("citlali-index-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    ASSERT_TRUE(fs::create_directory(root));
+    std::ofstream(root / "a") << "abc";
+    std::ofstream(root / "b") << std::string(131073, 'b');
+    std::ofstream(root / "c") << "";
+    std::ofstream(root / "citlali.log") << "live";
+    const auto serial = make_product_index_node(root, "fixed", 1);
+    const auto parallel = make_product_index_node(root, "fixed", 8);
+    EXPECT_EQ(YAML::Dump(serial), YAML::Dump(parallel));
+    ASSERT_EQ(parallel["products"].size(), 4u);
+    EXPECT_EQ(parallel["products"][0]["sha256"].as<std::string>(),
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    std::ofstream(root / "citlali.log") << "changed";
+    EXPECT_EQ(YAML::Dump(serial), YAML::Dump(make_product_index_node(root, "fixed", 2)));
+    std::ofstream(root / "a") << "xyz";
+    EXPECT_NE(YAML::Dump(serial), YAML::Dump(make_product_index_node(root, "fixed", 2)));
+    fs::remove_all(root);
 }
 
 struct PublicationTestLogger {
@@ -89,7 +134,7 @@ TEST(SciAlignNativePublication,
     EXPECT_FALSE(first_root.empty());
     EXPECT_FALSE(first_child.empty());
 
-    citlali::pipeline::write_final_product_index_file(root, {required});
+    citlali::pipeline::write_final_product_index_file(root, {required}, 4);
     EXPECT_EQ(read_text(root_index), first_root);
     EXPECT_EQ(read_text(child_index), first_child);
     EXPECT_EQ(first_root.find("- index.yaml"), std::string::npos);

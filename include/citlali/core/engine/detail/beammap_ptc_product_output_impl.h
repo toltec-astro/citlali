@@ -114,5 +114,8 @@ void Beammap::write_beammap_ptc_products(
     write_beammap_ptc_chunk_summaries(output_iter, stage_profile);
     write_beammap_ptc_diag_sidecar(output_iter, stage_profile);
     write_beammap_processed_ptc_tod(output_iter, stage_profile);
+    if (output_paths.ptcdiag_filename.empty()) {
+        clear_beammap_ptc_diagnostics();
+    }
     write_beammap_detector_ptc_tod_stage(output_iter, stage_profile);
 }

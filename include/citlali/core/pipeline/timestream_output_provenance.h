@@ -93,6 +93,13 @@ YAML::Node timestream_output_provenance_node(const Engine &engine) {
     root["effective"]["chunking"]["value"] = config.chunking.value;
     root["effective"]["chunking"]["force"] = config.chunking.force;
 
+    if constexpr (requires { engine.output_paths.rtcdiag_filename;
+                             engine.output_paths.ptcdiag_filename; }) {
+        root["effective"]["scan_diagnostics"]["rtc"] =
+            !engine.output_paths.rtcdiag_filename.empty();
+        root["effective"]["scan_diagnostics"]["ptc"] =
+            !engine.output_paths.ptcdiag_filename.empty();
+    }
     root["realized"]["n_scans"] = engine.telescope.scan_indices.cols();
     root["realized"]["raw_time_chunk"]["n_output_scans"] =
         engine.tod_outputs.n_rtc_output_scans;

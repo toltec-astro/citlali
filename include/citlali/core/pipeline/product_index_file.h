@@ -2,6 +2,8 @@
 
 #include <citlali/core/pipeline/atomic_yaml_output.h>
 #include <citlali/core/provenance/deployment_identity.h>
+#include <citlali/core/config/runtime_config.h>
+#include <citlali/core/utils/parallel_work.h>
 #include <citlali/core/utils/sha256.h>
 #include <citlali/core/utils/utils.h>
 #include <citlali_config/gitversion.h>
@@ -10,7 +12,12 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstdint>
 #include <filesystem>
+#include <map>
+#include <string_view>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -65,18 +72,58 @@ inline bool is_mutable_operational_artifact(
 inline bool is_opaque_product_bundle_directory(
     const std::filesystem::path &filepath);
 
+template <class Engine>
+unsigned product_index_workers(const Engine &engine) {
+    if constexpr (requires { engine.runtime_config_provenance.effective.threads.omp_threads;
+                             engine.runtime_config_provenance.effective.values.parallel_policy; }) {
+        const auto &runtime = engine.runtime_config_provenance.effective;
+        const auto *serial = std::getenv("CITLALI_INDEX_SERIAL");
+        if (runtime.values.parallel_policy == config::ParallelPolicy::omp &&
+            !(serial && std::string_view(serial) == "1")) {
+            return static_cast<unsigned>(std::clamp(runtime.threads.omp_threads, 1, 8));
+        }
+    }
+    return 1;
+}
+
 inline YAML::Node make_product_index_node(
     const std::filesystem::path &filepath,
-    const std::string &publication_date = {}) {
+    const std::string &publication_date = {}, unsigned workers = 1) {
     auto node = make_product_index_metadata_node(publication_date);
+    const auto entries = sorted_directory_entries(filepath);
+    struct FileDigest {
+        std::filesystem::path path;
+        std::uintmax_t size;
+        std::string hash;
+    };
+    std::vector<FileDigest> files;
+    for (const auto &entry : entries) {
+        if (entry.filename() != "index.yaml" && !is_mutable_operational_artifact(entry)
+            && std::filesystem::is_regular_file(entry)) {
+            files.push_back({entry, std::filesystem::file_size(entry), {}});
+        }
+    }
+    // Schedule long reads first. No worker shares a stream, YAML node or digest.
+    if (workers > 1) {
+        std::stable_sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
+            return a.size > b.size;
+        });
+    }
+    citlali::utils::parallel_for(files.size(), {workers}, [&](std::size_t i) {
+        auto &file = files[i];
+        std::uintmax_t bytes = 0;
+        file.hash = citlali::utils::sha256_file_with_size(file.path, bytes);
+        if (bytes != file.size || std::filesystem::file_size(file.path) != bytes) {
+            throw std::runtime_error("product changed size during indexing: " + file.path.string());
+        }
+    });
+    std::map<std::filesystem::path, std::size_t> slots;
+    for (std::size_t i = 0; i < files.size(); ++i) slots.emplace(files[i].path, i);
 
-    for (const auto &entry : sorted_directory_entries(filepath)) {
+    // Keep publication serial and in canonical name order after all reads join.
+    for (const auto &entry : entries) {
         if (entry.filename() == "index.yaml") {
             continue;
-        }
-        if (std::filesystem::is_directory(entry)) {
-            // Child indices are published by write_product_index_file after
-            // their complete candidate inventories are known.
         }
         const auto name = index_entry_name(entry);
         node["files/dirs"].push_back(name);
@@ -90,10 +137,9 @@ inline YAML::Node make_product_index_node(
             }
             else {
                 product["kind"] = "file";
-                product["size_bytes"] =
-                    std::filesystem::file_size(entry);
-                product["sha256"] =
-                    citlali::utils::sha256_file(entry);
+                const auto &file = files.at(slots.at(entry));
+                product["size_bytes"] = file.size;
+                product["sha256"] = file.hash;
             }
         }
         else if (std::filesystem::is_directory(entry)) {
@@ -146,7 +192,8 @@ inline bool is_opaque_product_bundle_directory(
     return filepath.extension() == ".apt-v2";
 }
 
-inline void write_product_index_file(const std::filesystem::path &filepath) {
+inline void write_product_index_file(const std::filesystem::path &filepath,
+                                     unsigned workers = 1) {
     // Canonical compact-v2 APT bundles are immutable, receipt-complete
     // product namespaces. Their verifier rejects every member not declared by
     // manifest.ecsv, so the generic reduction index may list the bundle at
@@ -155,26 +202,27 @@ inline void write_product_index_file(const std::filesystem::path &filepath) {
     for (const auto &entry : sorted_directory_entries(filepath)) {
         if (std::filesystem::is_directory(entry) &&
             !is_opaque_product_bundle_directory(entry)) {
-            write_product_index_file(entry);
+            write_product_index_file(entry, workers);
         }
     }
     const auto publication_date =
         existing_product_index_publication_date(filepath);
     write_yaml_file_atomic(
         filepath / "index.yaml",
-        make_product_index_node(filepath, publication_date));
+        make_product_index_node(filepath, publication_date, workers));
 }
 
 inline void write_final_product_index_file(
     const std::filesystem::path &root,
-    const std::vector<std::filesystem::path> &required_products) {
+    const std::vector<std::filesystem::path> &required_products,
+    unsigned workers = 1) {
     for (const auto &product : required_products) {
         if (product.empty() || !std::filesystem::is_regular_file(product)) {
             throw std::logic_error(
                 "cannot publish product index with a missing required product");
         }
     }
-    write_product_index_file(root);
+    write_product_index_file(root, workers);
 }
 
 }  // namespace citlali::pipeline

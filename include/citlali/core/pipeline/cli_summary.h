@@ -30,10 +30,9 @@ inline bool should_report_ptc_tod_output(
 }
 
 template <class Logger>
-void log_diagnostics_sidecar_summary(const Logger &logger) {
-    logger->info("RTC diagnostics sidecar output: standard");
-    logger->info("PTC diagnostics sidecar output: standard");
-    logger->info("Map diagnostics sidecar output: standard");
+void log_diagnostics_sidecar_summary(const Logger &logger, bool rtc, bool ptc) {
+    logger->info("RTC diagnostics sidecar output: {}", rtc ? "enabled" : "off");
+    logger->info("PTC diagnostics sidecar output: {}", ptc ? "enabled" : "off");
 }
 
 template <class Logger>

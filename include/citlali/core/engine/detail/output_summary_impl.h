@@ -32,7 +32,9 @@ void Engine::cli_summary() {
             tod_outputs.n_ptc_output_scans,
             citlali::pipeline::processed_tod_mini_output(*this));
     }
-    citlali::pipeline::log_diagnostics_sidecar_summary(logger);
+    citlali::pipeline::log_diagnostics_sidecar_summary(
+        logger, !output_paths.rtcdiag_filename.empty(),
+        !output_paths.ptcdiag_filename.empty());
 
     // test getting memory usage for fun
     /*struct sysinfo memInfo;

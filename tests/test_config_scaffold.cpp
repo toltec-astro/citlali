@@ -82,6 +82,7 @@
 #include <citlali/core/pipeline/source_finding_config_policy.h>
 #include <citlali/core/pipeline/source_fitting_config_policy.h>
 #include <citlali/core/pipeline/source_protection_activation.h>
+#include <citlali/core/pipeline/timestream_output_context.h>
 #include <citlali/core/pipeline/timestream_output_provenance.h>
 #include <citlali/core/pipeline/timestream_config_adapter_polarimetry.h>
 #include <citlali/core/pipeline/timestream_config_adapter_processed.h>
@@ -6295,12 +6296,24 @@ TEST(config_scaffold, writes_observation_tod_output_provenance) {
     engine.output_paths.tod_filename["rtc"] = "/data/rtc.nc";
     engine.output_paths.tod_filename["ptc"] = "/data/ptc.nc";
     const auto output_dir =
-        std::filesystem::path(testing::TempDir()) /
+        std::filesystem::temp_directory_path() /
         "citlali_timestream_output_provenance_test";
     std::filesystem::remove_all(output_dir);
     std::filesystem::create_directories(output_dir);
     engine.output_paths.obsnum_dir_name = output_dir.string();
 
+    const auto quiet = citlali::pipeline::standard_timestream_output_flags(engine);
+    EXPECT_TRUE(quiet.write_rtc && quiet.write_ptc && quiet.release_scan_cache);
+    EXPECT_FALSE(quiet.write_rtcdiag || quiet.write_ptcdiag);
+    const auto counts = citlali::pipeline::standard_timestream_output_expectations(engine, quiet);
+    EXPECT_EQ(counts.rtc, 2);
+    EXPECT_EQ(counts.ptc, 3);
+    EXPECT_EQ(counts.rtcdiag + counts.ptcdiag, 0);
+    engine.output_paths.rtcdiag_filename = "selected.nc";
+    const auto selected = citlali::pipeline::standard_timestream_output_flags(engine);
+    EXPECT_TRUE(selected.write_rtcdiag && !selected.write_ptcdiag);
+    EXPECT_TRUE(citlali::pipeline::beammap_timestream_output_flags(engine, true).write_rtcdiag);
+    EXPECT_FALSE(citlali::pipeline::beammap_timestream_output_flags(engine, false).write_rtcdiag);
     citlali::pipeline::write_timestream_output_provenance_file(engine);
 
     const auto output_path =
@@ -6311,6 +6324,8 @@ TEST(config_scaffold, writes_observation_tod_output_provenance) {
     EXPECT_EQ(stored["requested"]["chunking"]["mode"].as<std::string>(),
               "number");
     EXPECT_EQ(stored["effective"]["output_type"].as<std::string>(), "both");
+    EXPECT_TRUE(stored["effective"]["scan_diagnostics"]["rtc"].as<bool>());
+    EXPECT_FALSE(stored["effective"]["scan_diagnostics"]["ptc"].as<bool>());
     EXPECT_EQ(stored["effective"]["raw_time_chunk"]
                     ["selected_chunks_1based"].as<std::vector<int>>(),
               (std::vector<int>{1, 3}));

@@ -19,6 +19,8 @@ struct TimestreamOutputFlags {
     bool write_ptc = false;
     bool write_rtcdiag = false;
     bool write_ptcdiag = false;
+    // Legacy scan consumers finish learning before optional serialization.
+    bool release_scan_cache = false;
 };
 
 struct TimestreamOutputExpectations {
@@ -126,6 +128,7 @@ TimestreamOutputFlags standard_timestream_output_flags(const Engine &engine) {
             return flags;
         }
     }
+    flags.release_scan_cache = true;
     flags.write_rtc = raw_tod_output_files_available(engine);
     flags.write_ptc = processed_tod_output_files_available(engine);
     flags.write_rtcdiag = !engine.output_paths.rtcdiag_filename.empty();

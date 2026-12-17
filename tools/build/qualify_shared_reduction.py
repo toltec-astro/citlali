@@ -18,11 +18,17 @@ SCHEMA = "citlali-shared-cli-v1"
 # These cases require no saved observations. The full suite adds archival controls.
 CASES = {
     "citlali_test": (
+        "config_scaffold.writes_observation_tod_output_provenance",
         "ConfiguredPointScope.AcquisitionIsDataAndOtherModesStayExcluded",
         "ConfiguredScienceScope.ResidentCalSelectsOnlyRequestedSciencePostNotchDiagnostic",
         "ConfiguredScienceFrame.CelestialDegreesAndPointArcsecondsStayDistinct",
     ),
     "citlali_sci_align_test": (
+        "SciAlignNativePublication.ScanDiagnosticsAreExplicitAndRespectNativeRoute",
+        "SciAlignNativePublication.ParallelIndexMatchesSerialAndRehashesReplacements",
+        "SciAlignNativePublication.RequiredProductsGateAtomicDeterministicIndexReplacement",
+        "SciAlignNativePublication.ProductIndexTreatsCompactAptV2BundleAsOpaque",
+        "SciAlignNativePublication.IterationIndexIsDeferredUntilNativeCanonicalPublication",
         "NativeEpoch.BothSignsPreservePhaseGapAndPointingInBothDirections",
         "NativeEpoch.GenuineLateStartBufferedHostAndMissingPeersDoNotMove",
         "NativeEpoch.RejectsInconsistentEvidenceAndRespectsExplicitOffsets",

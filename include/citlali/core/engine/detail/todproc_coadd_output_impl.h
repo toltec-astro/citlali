@@ -92,5 +92,7 @@ void TimeOrderedDataProc<EngineType>::create_coadded_map_files() {
 
 template <class EngineType>
 void TimeOrderedDataProc<EngineType>::make_index_file(std::string filepath) {
-    citlali::pipeline::write_product_index_file(filepath);
+    const auto workers = citlali::pipeline::product_index_workers(engine());
+    engine().logger->info("product index worker limit={}", workers);
+    citlali::pipeline::write_product_index_file(filepath, workers);
 }

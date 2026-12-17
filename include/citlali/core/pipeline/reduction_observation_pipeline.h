@@ -46,7 +46,7 @@ void run_reduction_observation_pipeline(TodProc &todproc, KidsProc &kidsproc,
                 // boundary after every required reduction sidecar commits.
                 write_final_product_index_file(
                     engine.output_paths.obsnum_dir_name,
-                    {*raw_provenance_path});
+                    {*raw_provenance_path}, product_index_workers(engine));
             }
         }
         logger->info("raw timestream provenance sidecar: {}",

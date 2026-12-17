@@ -50,7 +50,11 @@ void Beammap::pipeline(
 
     // run timestream pipeline
     rtcproc.kernel.clear_source_centers();
-    timestream_pipeline(kidsproc, rawobs, stage_profile);
+    {
+        const auto scope = citlali::pipeline::profile_stage(
+            stage_profile, "beammap.rtc.initial", logger);
+        timestream_pipeline(kidsproc, rawobs, stage_profile);
+    }
 
     citlali::pipeline::begin_beammap_observation_if_available(
         *this, calib.n_dets, ptcs0.size());
