@@ -21,9 +21,13 @@ void Beammap::populate_beammap_maps(
 
     mapmaking::BeamMapWork work;
     const auto *mode = std::getenv("CITLALI_BEAM_MAP_WORK");
-    if (mode) {
-        work.budget = mapmaking::BeamMapWork::resolve(
+    // Only the ordered detector loop uses the inner thread budget.
+    // Each scan still has to prove independent destinations at the consumer.
+    if (mode || (citlali::config::is_detector_map_grouping(mapmaking_grouping) &&
+                 citlali::config::is_naive_map_method(mapmaking_method) && !make_noise_maps)) {
+        work.budget = mapmaking::BeamMapWork::runtime_budget(
             mode, map_parallel_policy, citlali::pipeline::runtime_thread_count(*this));
+        if (!mode && work.budget > 1) mode = "parallel";
     }
     citlali::pipeline::populate_beammap_maps_production(
         mapmaking_grouping, mapmaking_method, map_parallel_policy, jinc_mm,

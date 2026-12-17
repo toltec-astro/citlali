@@ -1,3 +1,23 @@
+## Development decision on 2026-12-17
+
+Grant adopted the signal sampling change of 655db31c7 on parallel development
+parent 1d154f27. The original plan below records the serial experiment.
+For Neptune 137758 job 3325305, both arms agreed with the independent FITS
+reconstruction in all bands. Changing weights shifted the median paired
+1.4 mm flux scale by −0.404% on 1,015 common detectors. This is a check
+on sensitivity to weighting. It cannot establish absolute calibration.
+
+Full variance remains the default. The experimental branch adds a reference
+cap to the same parallel source. Compare Uranus 143138 and 3C 273 134784
+independently with the same per-observation V3 inputs, registered POINT
+tables, full variance control and cap treatment. Use automatic dispatch.
+Check actual parallel passes, native pointing, accepted detector turnover,
+paired widths, calibration spread and NW8 losses. Keep the two builds and
+their evidence distinct. The combined changes await owner-run qualification
+and comparison. This decision grants no production or integration approval.
+
+## Original experiment
+
 # BEAM empirical photometry on incomplete pixel grids
 
 Grant owns builds, tests, Unity runs and adoption. This Tier 2 experiment

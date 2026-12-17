@@ -1,8 +1,8 @@
-## BEAM interpolation candidate — 2026-12-17
+## BEAM weight comparison — 2026-12-17
 
-[Support-aware empirical photometry](BEAM_INTERPOLATION_2026-12-17.md)
-is pending the three-band 137758 comparison. Keep experimental weighting
-disabled outside the paired replay.
+This candidate carries the parallel dispatch and interpolation of 032d141a4.
+BEAM_INTERPOLATION_TRIAL selects control or weighting only in paired jobs.
+Qualification and comparisons on 143138 and 134784 await Grant.
 
 ## BEAM development baseline — 2026-12-17
 
@@ -20,9 +20,14 @@ from Unity job 3308923. Leave `CITLALI_SCAN_DIAGNOSTICS` and
 `CITLALI_INDEX_SERIAL` unset for ordinary runs. The original exact QC gate
 failed on last-digit RMS and S/N differences. The scoped saved-table rescore
 passed for 3308923 (maximum seven binary64 steps, limit eight). The output comparison used N+4 without explicit protection.
-[Detector map parallelism](BEAM_MAP_PARALLEL_2026-12-17.md) is opt-in
-for a paired trial only. Leave CITLALI_BEAM_MAP_WORK unset in ordinary runs.
-Shared tests and a matched replay of the combined source remain pending.
+Grant adopted [parallel detector maps](BEAM_MAP_PARALLEL_2026-12-17.md)
+after the saved-table rescore of Unity 3318302. Leave CITLALI_BEAM_MAP_WORK
+unset for automatic dispatch. Set it to serial for the serial control.
+Unity 3326208 qualified the default. The separate provenance and numerical
+rescore of 3326209 passed on 6,022 detectors and five parallel passes.
+Grant adopted [supported bilinear interpolation](BEAM_INTERPOLATION_2026-12-17.md)
+for both empirical template construction and detector fitting after 3325305.
+Combined build and science checks remain pending. Keep full variance weighting.
 This is a development baseline, not a production qualification.
 
 ## Shared processing development candidate — 2026-12-17

@@ -28,6 +28,13 @@ struct BeamMapWork {
         return static_cast<unsigned>(threads);
     }
 
+    // Unset selects the runtime budget. An explicit override keeps its
+    // strict validation, including rejecting parallel on a serial runtime.
+    static unsigned runtime_budget(const char *requested, std::string_view policy, int threads) {
+        if (requested) return resolve(requested, policy, threads);
+        return policy == "omp" && threads > 1 ? static_cast<unsigned>(threads) : 1U;
+    }
+
     // A permutation is safe. Repeated destinations must retain detector order.
     template<class Indices>
     bool independent(const Indices &indices, std::size_t count) const {

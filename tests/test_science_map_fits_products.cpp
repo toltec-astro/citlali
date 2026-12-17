@@ -3147,6 +3147,14 @@ TEST(BeamNativeTime, ParallelMapsMatchBothSlewsAndCommitAtomically) {
 }
 TEST(BeamNativeTime, ParallelMapBudgetRequiresExplicitConcurrentRuntime) {
     using Work = ::mapmaking::BeamMapWork;
+    EXPECT_EQ(Work::runtime_budget(nullptr, "omp", 16), 16U);
+    EXPECT_EQ(Work::runtime_budget(nullptr, "omp", 6), 6U);
+    EXPECT_EQ(Work::runtime_budget(nullptr, "omp", 1), 1U);
+    EXPECT_EQ(Work::runtime_budget(nullptr, "seq", 16), 1U);
+    EXPECT_EQ(Work::runtime_budget("serial", "omp", 16), 1U);
+    EXPECT_EQ(Work::runtime_budget("parallel", "omp", 16), 16U);
+    EXPECT_THROW(Work::runtime_budget("parallel", "seq", 16), std::invalid_argument);
+    EXPECT_THROW(Work::runtime_budget("", "omp", 16), std::invalid_argument);
     EXPECT_EQ(Work::resolve("serial", "omp", 16), 1U);
     EXPECT_EQ(Work::resolve("parallel", "omp", 16), 16U);
     EXPECT_THROW(Work::resolve("parallel", "seq", 16), std::invalid_argument);

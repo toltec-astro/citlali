@@ -27,7 +27,38 @@ moving-pointing fixture. Broader CTest including SCIENCE map truth and
 JINC, baseline tools, config preflight, matched 137758 Unity replay,
 independent exact-revision review and adoption remain pending.
 
-## Trial and review
+## Development baseline after Grant's rescore
+
+Grant authorized the saved-table rule from job 3308923 for job 3318302.
+The original exact comparison failed and remains unchanged. The separate
+rescore passed on all 6,022 identities. Only map_rms and map_sig2noise
+were allowed up to eight binary64 steps. Each changed in 31 rows, with
+maxima of eight and four steps respectively. All other QC fields and
+the recorded map, APT data, native crossings, convergence, saved sample
+and statistics hashes agreed. Acceptance was 3071 / 1017 / 834.
+The two APT manifest digests are distinct. The products compared here
+are the scientific payloads.
+
+The qualified source was e62e686ce1cf8907d60ff5ff59727842f8677898,
+job 3318301, followed by the serial then parallel pair on toltec-cpu002.
+Evidence is in beam_map_137758/run-417ef6b5374f761d6a1327733384ece14b12760e460a46dc7edbdfeb01824450,
+including comparison.json and the separate qc-rescore result.
+Map population took 564.03 and 182.51 seconds. Total CLI elapsed time
+fell from 1692.74 to 1350.14 seconds. Peak RSS rose from 54.03 to 54.67 GiB.
+
+With the override unset, native naive detector maps can use the configured
+OpenMP worker budget. Serial runtimes and single-thread jobs retain one
+worker. The existing per-scan safety checks and ordered merge are unchanged.
+Use CITLALI_BEAM_MAP_WORK=serial for the control. Both sides of the separate
+interpolation trial remain pinned to serial. No weighting change here.
+
+This Tier 2 follow-up continues the same clean development worktree and
+governance. Grant owns execution. The existing both-slew test covers the
+parallel path. The new default-selection cases, rebuild, shared checks,
+broader gates and independent review remain pending for the new commit.
+No production activation, integration or push.
+
+## Original trial and review
 
 Leave CITLALI_BEAM_MAP_WORK unset by default. In the --beam-v3 paired
 experiment use serial and parallel with identical 16-thread omp runtime
