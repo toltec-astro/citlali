@@ -125,8 +125,8 @@ private:
 
 auto KidsDataProc::get_data_item_meta(const RawObs::DataItem &data_item) {
     auto source = data_item.filepath();
-    predefs::suppress_hdf5_diagnostics_for_this_thread();
     std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+    predefs::suppress_hdf5_diagnostics_for_this_thread();
     return kids::toltec::get_raw_timestream_meta(source);
 }
 
@@ -154,8 +154,8 @@ auto KidsDataProc::reduce_data_item(const RawObs::DataItem &data_item,
     auto source = data_item.filepath();
     RawTimeStream rts;
     try {
-        predefs::suppress_hdf5_diagnostics_for_this_thread();
         std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+        predefs::suppress_hdf5_diagnostics_for_this_thread();
         rts = kids::toltec::read_raw_timestream_slice(
             source,
             {std::get<0>(slice), std::get<1>(slice), std::get<2>(slice)});
@@ -185,8 +185,8 @@ auto KidsDataProc::load_data_item(const RawObs::DataItem &data_item,
     auto source = data_item.filepath();
     RawTimeStream rts;
     try {
-        predefs::suppress_hdf5_diagnostics_for_this_thread();
         std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+        predefs::suppress_hdf5_diagnostics_for_this_thread();
         rts = kids::toltec::read_raw_timestream_slice(
             source,
             {std::get<0>(slice), std::get<1>(slice), std::get<2>(slice)});

@@ -4735,8 +4735,8 @@ void PTCProc::append_to_netcdf(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, std
 
     try {
         // open netcdf file
-        predefs::suppress_hdf5_diagnostics_for_this_thread();
         std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+        predefs::suppress_hdf5_diagnostics_for_this_thread();
         NcFile fo(filepath, netCDF::NcFile::write);
         const auto n_pts_before_append = fo.getDim("n_pts").getSize();
         const auto n_dets_before_append = fo.getDim("n_dets").getSize();
@@ -5272,8 +5272,8 @@ void PTCProc::append_diag_to_netcdf(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in
     using namespace netCDF::exceptions;
 
     try {
-        predefs::suppress_hdf5_diagnostics_for_this_thread();
         std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+        predefs::suppress_hdf5_diagnostics_for_this_thread();
         NcFile fo(filepath, netCDF::NcFile::write);
         const auto scan_row = static_cast<unsigned long>((scan_row_index >= 0) ? scan_row_index : in.index.data);
         const auto n_dets = fo.getDim("n_dets").getSize();

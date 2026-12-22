@@ -6397,8 +6397,8 @@ void RTCProc::append_diag_to_netcdf(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in
     try {
         capture_rtc_diagnostics(in, calib, true, true);
 
-        predefs::suppress_hdf5_diagnostics_for_this_thread();
         std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+        predefs::suppress_hdf5_diagnostics_for_this_thread();
         NcFile fo(filepath, netCDF::NcFile::write);
         write_cached_diagnostics_to_netcdf(fo, in, calib, scan_row_index);
         fo.sync();
@@ -6418,8 +6418,8 @@ void RTCProc::append_to_netcdf(TCData<TCDataKind::RTC, Eigen::MatrixXd> &in, std
     using namespace netCDF::exceptions;
 
     try {
-        predefs::suppress_hdf5_diagnostics_for_this_thread();
         std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+        predefs::suppress_hdf5_diagnostics_for_this_thread();
         NcFile fo(filepath, netCDF::NcFile::write);
 
         append_base_to_netcdf(fo, in, map_grouping, pixel_axes, pointing_offsets_arcsec, calib, apply_det_offsets,
@@ -6446,8 +6446,8 @@ void RTCProc::append_to_netcdf(TCData<TCDataKind::PTC, Eigen::MatrixXd> &in, std
         capture_rtc_diagnostics(in, calib, true, true);
 
         // open netcdf file
-        predefs::suppress_hdf5_diagnostics_for_this_thread();
         std::lock_guard<std::mutex> lock(predefs::netcdf_io_mutex());
+        predefs::suppress_hdf5_diagnostics_for_this_thread();
         NcFile fo(filepath, netCDF::NcFile::write);
 
         // append common time chunk variables

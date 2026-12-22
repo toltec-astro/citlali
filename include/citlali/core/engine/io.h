@@ -57,6 +57,8 @@ inline std::mutex &netcdf_io_mutex() {
     return mutex;
 }
 
+// Call with netcdf_io_mutex() held: without HDF5 thread safety, every HDF5
+// call, this one included, changes state shared by all threads.
 inline void suppress_hdf5_diagnostics_for_this_thread() {
 #if CITLALI_ENGINE_IO_HAS_HDF5
     static thread_local bool suppressed = false;
