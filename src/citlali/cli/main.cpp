@@ -1,6 +1,7 @@
 #include <citlali/config.h>
 #include <citlali/default_config.h>
 #include <citlali/deployment.h>
+#include <citlali/git_version.h>
 #include <kids/config.h>
 #include <kids/core/kidsdata.h>
 #include <kids/timestream/solver.h>

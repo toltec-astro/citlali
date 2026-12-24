@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     citlali
-    VERSION 4.2.3
+    VERSION 4.2.4
     DESCRIPTION "TolTEC data reduction pipeline engine"
     HOMEPAGE_URL "https://toltec-astro.github.io/citlali"
     LANGUAGES CXX
@@ -54,24 +54,8 @@ find_package(FFTW3Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(HDF5 REQUIRED COMPONENTS C)
 
-# tolteca v1 reads the first word of `citlali --version` as a revision of
-# Citlali's GitHub repository. gw_dev printed `git describe` there, from the
-# same command; "unknown" without Git, as gw_dev and TulaCMake do.
-set(CITLALI_GIT_VERSION "unknown")
+# The first word of `citlali --version` (cmake/CitlaliGitVersion.cmake).
 find_package(Git QUIET)
-if(Git_FOUND)
-    execute_process(
-        COMMAND "${GIT_EXECUTABLE}" describe --tags --always --broken
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        RESULT_VARIABLE citlali_git_result
-        OUTPUT_VARIABLE citlali_git_version
-        ERROR_QUIET
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-    )
-    if(citlali_git_result EQUAL 0)
-        set(CITLALI_GIT_VERSION "${citlali_git_version}")
-    endif()
-endif()
 
 add_library(citlali_config INTERFACE)
 add_library(citlali::config ALIAS citlali_config)
@@ -153,7 +137,30 @@ target_compile_definitions(citlali PUBLIC LOGLEVEL=Debug)
 
 option(CITLALI_BUILD_CLI "Build the Citlali data-reduction CLI" ON)
 if(CITLALI_BUILD_CLI)
+    # `git describe` is read at each build, before the CLI compiles.
+    set(citlali_git_version_dir "${CMAKE_CURRENT_BINARY_DIR}/generated_cli")
+    set(
+        citlali_git_version_header
+        "${citlali_git_version_dir}/citlali/git_version.h"
+    )
+    add_custom_target(
+        citlali_git_version
+        COMMAND
+            "${CMAKE_COMMAND}"
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+            "-DOUTPUT=${citlali_git_version_header}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CitlaliGitVersion.cmake"
+        BYPRODUCTS "${citlali_git_version_header}"
+        COMMENT "Reading git describe for citlali --version"
+        VERBATIM
+    )
     add_executable(citlali_cli src/citlali/cli/main.cpp)
+    add_dependencies(citlali_cli citlali_git_version)
+    target_include_directories(
+        citlali_cli
+        PRIVATE "${citlali_git_version_dir}"
+    )
     set_target_properties(citlali_cli PROPERTIES OUTPUT_NAME citlali)
     tula_cmake_target_defaults(TARGET citlali_cli)
     target_link_libraries(
