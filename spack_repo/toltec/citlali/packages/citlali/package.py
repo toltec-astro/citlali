@@ -18,6 +18,7 @@ class Citlali(CMakePackage):
     homepage = "https://github.com/toltec-astro/citlali"
     git = "https://github.com/toltec-astro/citlali.git"
 
+    version("4.2.4", commit="81a65a271919fe4d2f4507b6526fa73afb189a82")
     version("4.2.3", commit="60afe26213600140b1160dcd7d112a9cf0d5553b")
     version("4.2.2", commit="70318ccf7f199138b8074c390fa492c86dc7b573")
     version("4.2.1", commit="a422fc79a8bb3660d0cdbc0395e972680615c55e")
