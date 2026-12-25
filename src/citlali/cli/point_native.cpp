@@ -1,5 +1,6 @@
 // One configured POINT observation. No interpreter or external coordinator.
 #include "point_native.h"
+#include "point_a1400_policy.h"
 #include <algorithm>
 #include <boost/json/src.hpp>
 #include <chrono>
@@ -234,6 +235,7 @@ struct Setup {
   pipeline::PointAtmosphere atmosphere = pipeline::PointAtmosphere::standard;
   std::string trial;
   std::string a1400_trial;
+  std::string a1400_policy;
   int obs{}, budget{};
   unsigned workers{};
   path output, tel, manifest, reports;
@@ -312,11 +314,13 @@ Setup resolve(const YAML::Node &config) {
   need(s.manifest.is_absolute() && fs::is_regular_file(s.manifest),
        "missing resolved matched APT");
   s.meta = metadata(s.obs, s.tel, acquisition["cal_items"]);
+  need(!spec["point_a1400_policy"], "POINT a1400 policy is resolved internally");
   if (spec["point_a1400_trial"]) {
     s.a1400_trial = spec["point_a1400_trial"].as<std::string>();
     need(s.a1400_trial == "short-rank" || s.a1400_trial == "peer",
          "Select exactly one POINT a1400 trial");
   }
+  s.a1400_policy = citlali::cli::detail::PointA1400Policy::standalone(s.a1400_trial);
   if (spec["point_atmosphere_trial"]) {
     s.trial = spec["point_atmosphere_trial"].as<std::string>();
     need(s.trial == "auto" || s.trial == "force-control", "unknown atmosphere trial");
@@ -898,6 +902,7 @@ successor_effective:
        "unsupported solver or weight control");
   for (auto key : {"inputs", "kids", "interface_sync_offset", "successor"})
     effective[key] = YAML::Clone(config[key]);
+  effective["successor"]["point_a1400_policy"] = s.a1400_policy;
   effective["inputs"][0]["meta"]["name"].SetTag("tag:yaml.org,2002:str");
   effective["kids"]["solver"] =
       YAML::Load("{parallel_policy: seq, extra_output: false}");
@@ -930,7 +935,8 @@ void configure(const Setup &s) {
          "cannot select native POINT recipe");
   };
   set("POINT_A2000_TRIAL", "combined");
-  set("POINT_CROSS_BAND_AUDIT", s.a1400_trial == "peer" ? "1" : "0");
+  set("POINT_CROSS_BAND_AUDIT",
+      citlali::cli::detail::PointA1400Policy::resolve(s.a1400_policy, true).peer_advisory ? "1" : "0");
   set("CITLALI_POINT_REENTRY", "paired-v1");
   std::string source = s.meta.source;
   std::transform(source.begin(), source.end(), source.begin(),
@@ -1016,6 +1022,7 @@ int run(const fs::path &config, const fs::path &profiles) {
       {"detector_health", binding(dest / "detector-health.json")},
       {"detector_drops", binding(dest / "detector-drops.json")},
       {"pointing_table", decision}};
+  record["point_a1400_policy"] = s.a1400_policy;
   if (!s.a1400_trial.empty())
     record["point_a1400_trial"] = s.a1400_trial;
   if (!s.trial.empty()) {

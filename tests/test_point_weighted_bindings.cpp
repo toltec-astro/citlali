@@ -1,6 +1,7 @@
 #include "../src/citlali/cli/point_weighted_bindings.h"
 #include "../src/citlali/cli/point_band_support.h"
 #include "../src/citlali/cli/point_local_window.h"
+#include "../src/citlali/cli/point_a1400_policy.h"
 #include "../src/citlali/cli/point_partial_window.h"
 #include "../src/citlali/cli/point_observation_pass.h"
 #include "../src/citlali/cli/point_cal_handoff.h"
@@ -612,6 +613,20 @@ YAML::Node mixed_fixture(unsigned lost=0, bool rank_stop=false) {
     segments[1]["window_support"]["entered_channels"]=good.entered;
     return point_band_support({failed,good},segments);
 }
+}
+
+TEST(PointMixedWindow, StandaloneA1400CombinesBothPoliciesOnlyForPoint) {
+    using Policy=citlali::cli::detail::PointA1400Policy;
+    const auto both=Policy::resolve(Policy::standalone(""),true);
+    EXPECT_TRUE(both.peer_advisory && both.short_rank);
+    const auto peer=Policy::resolve(Policy::standalone("peer"),true);
+    EXPECT_TRUE(peer.peer_advisory && !peer.short_rank);
+    const auto rank=Policy::resolve(Policy::standalone("short-rank"),true);
+    EXPECT_TRUE(!rank.peer_advisory && rank.short_rank);
+    const auto unchanged=Policy::resolve("",false);
+    EXPECT_FALSE(unchanged.peer_advisory || unchanged.short_rank);
+    EXPECT_THROW(Policy::resolve("combined-v1",false),std::invalid_argument);
+    EXPECT_THROW(Policy::standalone("other"),std::invalid_argument);
 }
 
 TEST(PointMixedWindow, CenteredShortageRequiresIdenticalMasksAndSurvivorSupport) {

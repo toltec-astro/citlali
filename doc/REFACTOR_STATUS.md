@@ -1,3 +1,24 @@
+## Standalone POINT 1.4 mm development baseline — 2026-12-25
+
+Grant selected both 1.4 mm changes for ordinary `citlali --point`.
+With no trial selector, the executable resolves `combined-v1`, records it
+in the effective configuration and RUN.json, and keeps cross-band evidence.
+In a two-network 1.4 mm band, corroboration by another band is advisory.
+Positive same-band evidence and individual response checks remain required.
+An unavailable rank at initialization can exclude a zero-output network
+window only with identical fit masks proving insufficient centered rank,
+accounted detector losses, mapped surviving support and the existing 33%
+survivor check. Final fits, publication criteria, BEAM and SCIENCE are unchanged.
+
+The isolated selectors `short-rank` and `peer` preserve comparisons.
+Select the separate `point_atmosphere_trial: auto` policy for this campaign.
+In Unity run `point-a1400-recovery/run-0d1ffe05…`, b83a6e75d passed
+40 focused tests and reached M9 on 152883 and 117991 with unchanged
+control centroids on 152881 and 118011. The scan 4 [6080,6100) gap
+on 152883 remains documented. These two tables are for astrometry only.
+Combined-default build, checks and replays are pending Grant execution.
+This does not replace any frozen executable or change production routing.
+
 ## Standalone configured POINT — 2026-12-16
 
 The [six-worker Mac comparison](../tests/point_native/STANDALONE.md)

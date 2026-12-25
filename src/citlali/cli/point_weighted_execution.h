@@ -9,6 +9,7 @@
 #include "point_weighted_bindings.h"
 #include "point_band_support.h"
 #include "point_local_window.h"
+#include "point_a1400_policy.h"
 #include "point_partial_window.h"
 #include <citlali/core/pipeline/staged_output_directory.h>
 #include <citlali/core/utils/fits_handle.h>
@@ -473,8 +474,11 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     const auto [config_sha,config]=ledger.read_yaml(config_path,request["effective_config"]["sha256"].as<std::string>());
     const auto cfg=config["successor"];
     const auto arm=cfg["point_a1400_trial"].as<std::string>("");
-    require(arm.empty() || (observation && !science && trial=="combined" &&
-                (arm=="short-rank" || arm=="peer")), "Invalid POINT a1400 trial context");
+    const auto policy_name=cfg["point_a1400_policy"].as<std::string>(arm);
+    require(arm.empty() || (arm==policy_name && (arm=="short-rank" || arm=="peer")),
+            "POINT a1400 replay and policy differ");
+    const auto a1400_policy=citlali::cli::detail::PointA1400Policy::resolve(
+        policy_name,observation && !science && trial=="combined");
     const auto schema=cfg["schema"].as<std::string>();
     const bool bracket=science && schema==citlali::cli::detail::bracket_schema;
     require(!bracket || (!cfg["feedback"]["enabled"].as<bool>() && cfg["map"]["target_grid"]),
@@ -522,7 +526,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         PointOpticalExecutionReport health_execution;
         PointOpticalRequest health_request;health_request.min_relative_response=threshold;
         health_request.a2000_cross_band_advisory=!trial.empty();
-        health_request.a1400_cross_band_advisory=arm=="peer";
+        health_request.a1400_cross_band_advisory=a1400_policy.peer_advisory;
         citlali::cli::detail::PointPhaseClock part;
         const auto finish_part=[&](const char *name) {
             auto row=performance["health_timing"][name];
@@ -585,7 +589,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         health_sha=saved.first;health=point_restore_health(saved.second,threshold);
     }
     require(health && health->evidence_handle()->networks().size()==networks.size(),"POINT health network cohort differs");
-    require(health->evidence_handle()->request().a1400_cross_band_advisory==(arm=="peer") &&
+    require(health->evidence_handle()->request().a1400_cross_band_advisory==a1400_policy.peer_advisory &&
             health->evidence_handle()->request().a2000_cross_band_advisory==!trial.empty(),
             "POINT frozen optical policy differs from map request");
     const int cycle=request["cycle_index"].as<int>();require(cycle>=0 && (cycle==0 || (cfg["feedback"]["enabled"].as<bool>() && cycle<=cfg["feedback"]["max_iters"].as<int>())),"POINT cycle outside configured budget");
@@ -665,7 +669,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         }
         const bool local_support=window_support && !science;
         const bool point_overlap=local_support && !comparison && !injected && map_network<0;
-        const bool short_rank=point_overlap && arm=="short-rank" && array==1;
+        const bool short_rank=point_overlap && a1400_policy.short_rank && array==1;
+        if (array==1 && !policy_name.empty()) plan["point_a1400_policy"]=policy_name;
         const bool partial=citlali::cli::detail::PointPartialWindowScope{
             window_support,science,weighted_arrays[array],comparison,injected.has_value(),map_network
         }.enabled();
