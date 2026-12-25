@@ -28,5 +28,5 @@ struct TableProducts {
     std::string decision_json, filename, ecsv;
 };
 TableProducts pointing_table(int observation, const std::optional<TableMetadata> &,
-                             const std::vector<BandProduct> &);
+                             const std::vector<BandProduct> &, bool extinction_omitted = false);
 } // namespace citlali::point

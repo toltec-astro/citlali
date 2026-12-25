@@ -62,7 +62,7 @@ std::string metadata_problem(int obs, const std::optional<TableMetadata> &contex
 }
 
 std::string render(const TableMetadata &m, const std::array<MeasuredRow, 3> &rows,
-                   const std::string &sources) {
+                   const std::string &sources, bool extinction_omitted) {
     std::ostringstream os;
     os.imbue(std::locale::classic());
     os << std::setprecision(17) << std::showpoint;
@@ -74,6 +74,8 @@ std::string render(const TableMetadata &m, const std::array<MeasuredRow, 3> &row
        << "}\n# - {date: " << quote(m.date) << "}\n# - {mjd: " << m.mjd << "}\n";
     for (int i = 0; i < 4; ++i)
         os << "# - {Header.PointModel." << keys[i] << ": " << *m.user_paddle[i] << "}\n";
+    if (extinction_omitted)
+        os << "# - {extinction_applied: false}\n# - {amplitude_scope: attenuated-astrometry-only}\n";
     os << "# - {schema: citlali-configured-point-astrometry-table-v1}\n"
           "# - {Radesys: altaz}\n# - array_order: ['0: a1100', '1: a1400', '2: a2000']\n"
           "# - {pointing_eligible: true}\n# - {calibration_eligible: false}\n"
@@ -103,7 +105,7 @@ std::string render(const TableMetadata &m, const std::array<MeasuredRow, 3> &row
 } // namespace
 
 TableProducts pointing_table(int obs, const std::optional<TableMetadata> &context,
-                             const std::vector<BandProduct> &products) {
+                             const std::vector<BandProduct> &products, bool extinction_omitted) {
     if (obs <= 0)
         throw std::invalid_argument("invalid POINT observation");
     std::array<const BandProduct *, 3> ordered{};
@@ -143,11 +145,12 @@ TableProducts pointing_table(int obs, const std::optional<TableMetadata> &contex
     bool publish = cause.empty();
     if (publish) {
         result.filename = "ppt_successor_pointing_" + std::to_string(obs) + "_citlali.ecsv";
-        result.ecsv = render(*context, rows, sources);
+        result.ecsv = render(*context, rows, sources, extinction_omitted);
     }
     std::ostringstream os;
     os.imbue(std::locale::classic());
     os << "{\"schema\":\"citlali-configured-point-table-v1\",\"observation\":" << obs
+       << (extinction_omitted ? ",\"extinction_applied\":false" : "")
        << ",\"status\":" << quote(publish ? "published" : "withheld")
        << ",\"cause\":" << (publish ? "null" : quote(cause))
        << ",\"table\":" << (publish ? quote(result.filename) : "null")

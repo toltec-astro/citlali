@@ -42,10 +42,11 @@ std::shared_ptr<const CalEvidence> CalEvidence::learn(CalRtcSource source,
     out->quality_=out->wvr_->quality(first,last);return out;
 }
 std::shared_ptr<const CalPlan> CalPlan::consider(std::shared_ptr<const CalEvidence> evidence,
-    std::shared_ptr<const ValSnapshot> val,std::uint64_t instance) {
+    std::shared_ptr<const ValSnapshot> val,std::uint64_t instance,PointAtmosphere policy) {
     if(!evidence || !instance || val.get()!=evidence->source().val_snapshot_handle().get() || std::fegetround()!=FE_TONEAREST)
         throw std::invalid_argument("CAL Consider requires exact frozen RTC output VAL and nonzero plan identity");
     auto out=std::shared_ptr<CalPlan>(new CalPlan);out->evidence_=std::move(evidence);out->instance_=instance;
+    out->atmosphere_policy_=policy;
     const auto &e=*out->evidence_;const auto &grid=e.source().rtc_terminal_handle()->grid_handle();
     struct AtmosphereEntry { CalWvrCause cause; bool has_tau; std::optional<double> correction; };
     // This cache belongs to one frozen CAL consideration. Equal array and
@@ -63,8 +64,10 @@ std::shared_ptr<const CalPlan> CalPlan::consider(std::shared_ptr<const CalEviden
             for(std::size_t s=0;s<facts.times().size();++s) {
                 const auto wvr=e.wvr_handle()->at(facts.times()[s]);
                 const auto elevation=e.ast_handle()->telescope_elevation_deg(d,s);
-                const auto correction=wvr.tau225 && elevation ?
+                auto correction=wvr.tau225 && elevation ?
                     e.atmosphere_handle()->correction(factor.array,*wvr.tau225,*elevation):std::nullopt;
+                if(wvr.tau225 && elevation && policy!=PointAtmosphere::standard)
+                    correction=point_atmosphere_multiplier(policy,*wvr.tau225,*elevation,correction);
                 shared->second.push_back({wvr.cause,wvr.tau225.has_value(),correction});
             }
         }

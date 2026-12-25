@@ -79,7 +79,7 @@ CalAtmosphereSurface::CalAtmosphereSurface(int alpha): alpha_{alpha} {
 }
 std::optional<double> CalAtmosphereSurface::correction(int array,double tau,double el) const {
     if(std::fegetround()!=FE_TONEAREST || array<0 || array>2 || !std::isfinite(tau) || !std::isfinite(el) ||
-        tau<0 || tau>0.25 || el<25 || el>80) return {};
+        tau<0 || tau>max_tau225 || el<min_el_deg || el>max_el_deg) return {};
     if(tau==0)return 1.;
     auto eval=[&](const Curve &c){
         auto p=std::lower_bound(c.elevation.begin(),c.elevation.end(),el);

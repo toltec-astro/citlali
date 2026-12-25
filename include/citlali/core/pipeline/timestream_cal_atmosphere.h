@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -12,6 +14,7 @@ namespace citlali::pipeline {
 // No runtime AM/profile choice, inferred airmass law, or alpha interpolation.
 class CalAtmosphereSurface {
 public:
+    static constexpr double max_tau225 = 0.25, min_el_deg = 25., max_el_deg = 80.;
     struct Node { int array, alpha; double tau225, elevation_deg, los_tau, correction; };
     static std::shared_ptr<const CalAtmosphereSurface> frozen(int alpha = 0);
     std::optional<double> correction(int array, double tau225, double elevation_deg) const;
@@ -28,5 +31,36 @@ private:
     std::vector<Node> nodes_;
     std::array<std::vector<Curve>, 3> curves_;
 };
+
+// One decision for the entire native POINT observation. A partial crossing
+// retains the ordinary support mask. No extrapolation or synthetic opacity.
+enum class PointAtmosphere { standard, outside_domain, forced_control };
+inline PointAtmosphere point_atmosphere_trial(double tau, double low_deg, double high_deg,
+                                              bool force_control) {
+    using S = CalAtmosphereSurface;
+    if (!std::isfinite(tau) || tau < 0 || !std::isfinite(low_deg) || !std::isfinite(high_deg) ||
+        low_deg <= 0 || low_deg > high_deg || high_deg > 90)
+        throw std::invalid_argument("Invalid POINT atmosphere trial inputs");
+    if (force_control) {
+        if (tau > S::max_tau225 || low_deg < S::min_el_deg || high_deg > S::max_el_deg)
+            throw std::invalid_argument("Expected fully supported POINT control");
+        return PointAtmosphere::forced_control;
+    }
+    return tau > S::max_tau225 || high_deg < S::min_el_deg || low_deg > S::max_el_deg
+        ? PointAtmosphere::outside_domain : PointAtmosphere::standard;
+}
+
+// Only replace the extinction multiplier. Missing WVR, missing pointing,
+// detector factors, and native RTC masks retain their ordinary handling.
+inline std::optional<double> point_atmosphere_multiplier(
+        PointAtmosphere policy, double tau, double el, std::optional<double> correction) {
+    if (policy == PointAtmosphere::standard) return correction;
+    if (!std::isfinite(tau) || tau < 0 || !std::isfinite(el) || el <= 0 || el > 90) return {};
+    const bool outside = point_atmosphere_trial(tau, el, el, false) == PointAtmosphere::outside_domain;
+    if (outside != (policy == PointAtmosphere::outside_domain))
+        throw std::logic_error("Native POINT sample contradicts the observation atmosphere decision");
+    if (!outside && !correction) return {};
+    return 1.;
+}
 
 } // namespace citlali::pipeline

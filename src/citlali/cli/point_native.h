@@ -1,5 +1,6 @@
 #pragma once
 #include <citlali/core/point/fruit_loop.h>
+#include <citlali/core/pipeline/timestream_cal_atmosphere.h>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -13,7 +14,7 @@ using Apply = std::function<void(int, const fs::path &, const fs::path &,
 using Reduce = std::function<point::LoopResult(const Apply &)>;
 point::LoopResult execute(const fs::path &work, unsigned workers,
                           const std::string &observation_sha,
-                          const Reduce &reduce);
+                          const Reduce &reduce, std::optional<pipeline::PointAtmosphere> atmosphere);
 point::LoopResult drive(const fs::path &work, const std::string &observation,
                         int budget, int workers, const Apply &apply);
 int run(const fs::path &config, const fs::path &profiles);

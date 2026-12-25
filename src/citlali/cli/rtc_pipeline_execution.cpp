@@ -1777,7 +1777,8 @@ static int execute_successor_network(const fs::path &input_path, const fs::path 
 namespace {
 int execute_successor_observation(const YAML::Node &request,const fs::path &output,
     citlali::cli::DevelopmentTerminal terminal,citlali::cli::DevelopmentPtcRequest ptc,unsigned workers,
-    PreparedPointCal *point_cal=nullptr) {
+    PreparedPointCal *point_cal=nullptr,std::optional<PointAtmosphere> standalone_trial={}) {
+  const auto atmosphere=standalone_trial.value_or(PointAtmosphere::standard);
   const bool reference=request["development_reference"] && request["development_reference"].as<std::string>()=="bright-point-base-v1";
   const bool configured=citlali::cli::detail::configured_map_scope(request,request["observation"].as<int>(),request["subobservation"].as<int>(),request["scan"].as<int>());
   require(!citlali::cli::detail::configured_map_request(request) || configured,"configured POINT acquisition differs");
@@ -1885,6 +1886,11 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
       ? AstScanMotionIdentityBinding{1524300001,1524300002,1524300003,1524300004} : scope.observation==152389
       ? AstScanMotionIdentityBinding{1523890001,1523890002,1523890003,1523890004} : ast_identity_binding);
   auto cal=prepare_cal_observation(cfg,scope,false,&processing.grid);
+  if (atmosphere!=PointAtmosphere::standard) {
+    require(point_cal && configured && !science && terminal==citlali::cli::DevelopmentTerminal::cal &&
+            request["mode"].as<std::string>()=="POINT","Uncorrected atmosphere requires standalone POINT");
+    cal.atmosphere=atmosphere;
+  }
   if(terminal==citlali::cli::DevelopmentTerminal::prepare) {
     require(oof,"metadata-only preparation requires explicit OOF cold-M0 scope");
     YAML::Node record;record["schema"]="citlali-oof-native-preparation-v1";
@@ -2076,6 +2082,11 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
     if(point_cal && codes[i]==0) {
       const auto &product=point_cal->producer_networks().at(ids[i]);
       n["point_handoff"]=product.binding();
+      if(standalone_trial) {
+          n["point_extinction_omitted"]=product.cal["point_extinction_omitted"].as<bool>(false);
+          n["cal_available"]=product.cal["available"].as<std::size_t>();
+          n["target_atmosphere_count"]=product.cal["application_counts_on_available_samples"]["target_atmosphere"].as<int>();
+      }
       if (product.cal["AST_center_status"]) {
         auto summary=n["CAL_astrometry"];
         for (const auto *key : {"AST_frame", "AST_method", "AST_center_status",
@@ -2090,14 +2101,18 @@ int execute_successor_observation(const YAML::Node &request,const fs::path &outp
       n["channels"]=product.channels.size();
       n["selected_child_APT"]=product.cal["selected_child_APT"];
       // Ordered ASCII records are reproducible directly from saved CAL declarations.
-      std::string inventory;
+      std::string inventory,support_inventory;
       for(const auto &det:product.cal["detectors"]) {
         const auto channel=det["channel"].as<int>();const auto stem="channel-"+std::to_string(channel);
+        if(standalone_trial)
+            support_inventory+=stem+" "+det["selected_row"].as<std::string>()+" "+
+                det["files"][stem+"-slot.i64"].as<std::string>()+" "+det["files"][stem+"-causes.u16"].as<std::string>()+"\n";
         inventory+=std::to_string(channel)+" "+det["selected_row"].as<std::string>()+" "+det["available"].as<std::string>();
         for(const auto *suffix:{"-value.f64","-slot.i64","-causes.u16"})inventory+=" "+det["files"][stem+suffix].as<std::string>();
         inventory+='\n';
       }
       n["cal_payload_inventory_sha256"]=citlali::utils::sha256(inventory);
+      if(standalone_trial)n["cal_support_sha256"]=citlali::utils::sha256(support_inventory);
     } else if(point_cal && codes[i]==2) {
       n["unavailable_receipt"]=point_cal->producer_networks().at(ids[i]).unavailable_receipt;
     }
@@ -2175,13 +2190,14 @@ int citlali::cli::run_successor_rtc(const fs::path &input,const fs::path &output
 
 namespace citlali::cli {
 point::LoopResult native_point::execute(const fs::path &work, unsigned workers,
-                                       const std::string &observation_sha, const Reduce &reduce) {
+                                       const std::string &observation_sha, const Reduce &reduce,
+                                       std::optional<pipeline::PointAtmosphere> atmosphere) {
     PreparedPointCal cal(true);
     detail::MapFileLedger originals;
     const auto input = work / "inputs/observation.json";
     const auto request = originals.read_yaml(input, observation_sha).second;
     require(execute_successor_observation(request, work / "upstream/products",
-            DevelopmentTerminal::cal, {}, workers, &cal) == 0, "POINT calibration failed");
+            DevelopmentTerminal::cal, {}, workers, &cal, atmosphere) == 0, "POINT calibration failed");
     originals.verify();
     int next = 0;
     auto result = reduce([&](int index, const fs::path &file, const fs::path &output,

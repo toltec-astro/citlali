@@ -87,6 +87,7 @@ struct WeightedPointNetwork {
     WeightedCalDomain saved;PtcMatrix coordinates;
     std::optional<citlali::cli::detail::CalSkyCenter> sky_center;
     std::string telescope_identity;
+    bool extinction_omitted=false;
     std::vector<WeightedPointSegment> segments;std::string processing_identity;
     std::map<std::int64_t,PointSlotRange> scan_windows;
     std::vector<bool> rtc_retained, cal_shortage;
@@ -197,6 +198,7 @@ WeightedPointNetwork point_load_cal(const YAML::Node &binding,MapFileLedger &led
         *s.observation.offsets,s.observation.sky_center,o.times_unix_sec,science);
     n.sky_center=s.observation.sky_center;
     n.telescope_identity=s.cal["AST_telescope"].as<std::string>();
+    n.extinction_omitted=static_cast<const YAML::Node &>(s.cal)["point_extinction_omitted"].as<bool>(false);
     n.coordinates.resize(s.scheduled,2*s.detectors.size());
     for(std::size_t d=0;d<s.detectors.size();++d) {
         const auto &record=s.cal["detectors"][d];const auto count=record["available"].as<std::size_t>();
@@ -496,6 +498,10 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     cal.prepare_or_recheck(request,config_sha,science,window_support);
     if(!reused)cal.set_first_request_sha(request_sha);
     const auto &networks=cal.networks();
+    const bool omit_extinction=networks.at(0).extinction_omitted;
+    for(const auto &network:networks)
+        require(network.extinction_omitted==omit_extinction && (!omit_extinction || (!science && cal.uses_channel_memory())),
+                "POINT requires one atmosphere treatment for all networks");
     if(science)
         require(networks.front().saved.observation_identity=="obs:"+config["inputs"][0]["meta"]["name"].as<std::string>() &&
                 (networks.front().saved.observation_identity!="obs:152389_0_2")==bracket,
@@ -986,7 +992,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             verified["max_absolute_error"]=error;verified["numerical_rtol_floor_one"]=1e-10;
             plan["diagnostic_recovery"]["weighted_references"].push_back(verified);
         }
-        write_yaml(directory/"plan.yaml",plan);map_fits(directory/"map.fits",wcs,op,result,weighted_arrays[array],weighted_beams[array],true,science);
+        if(omit_extinction)plan["point_extinction_omitted"]=true;
+        write_yaml(directory/"plan.yaml",plan);map_fits(directory/"map.fits",wcs,op,result,weighted_arrays[array],weighted_beams[array],true,science,omit_extinction);
         YAML::Node bundle;bundle["schema"]="citlali-forward-map-bundle-v1";bundle["role"]="SCI-MAP:base_observation_map@1";bundle["outcome"]="success";
         bundle["array"]=weighted_arrays[array];bundle["observation"]=networks.front().saved.observation_identity;bundle["WCS"]=frame;
         bundle["nominal_beam_fwhm_arcsec"]=weighted_beams[array];bundle["signal_unit"]="mJy/beam";bundle["measured_beam_or_full_response_inferred"]=false;

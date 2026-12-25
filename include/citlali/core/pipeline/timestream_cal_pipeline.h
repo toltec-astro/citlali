@@ -56,13 +56,16 @@ public:
         std::optional<double> multiplier;
     };
     static std::shared_ptr<const CalPlan> consider(std::shared_ptr<const CalEvidence>,
-        std::shared_ptr<const ValSnapshot>, std::uint64_t instance);
+        std::shared_ptr<const ValSnapshot>, std::uint64_t instance,
+        PointAtmosphere policy = PointAtmosphere::standard);
+    auto atmosphere_policy() const noexcept { return atmosphere_policy_; }
     const auto &evidence_handle() const noexcept { return evidence_; }
     const auto &snapshot_handle() const noexcept { return evidence_->source().val_snapshot_handle(); }
     const auto &entries() const noexcept { return entries_; }
     auto instance() const noexcept { return instance_; }
 private:
     std::shared_ptr<const CalEvidence> evidence_;
+    PointAtmosphere atmosphere_policy_ = PointAtmosphere::standard;
     std::uint64_t instance_;
     std::vector<std::vector<Entry>> entries_;
 };

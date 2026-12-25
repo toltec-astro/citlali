@@ -246,7 +246,7 @@ std::shared_ptr<const PtcMapPublication> load_map_segment(const SavedMapNetwork 
 }
 void map_fits(const fs::path &path,const AstRtcTanGrid &wcs,const mapmaking::ForwardMapOperator &op,
     const mapmaking::ForwardMapValues &result,const std::string &array,double beam,
-    bool empirical_inverse_noise=false,bool science=false) {
+    bool empirical_inverse_noise=false,bool science=false,bool point_extinction_omitted=false) {
     citlali::utils::FitsHandle handle;int status=0;
     fits_create_file(handle.address(),path.c_str(),&status);require(!status,"MAP required FITS create failed");
     auto *f=handle.get();
@@ -255,6 +255,8 @@ void map_fits(const fs::path &path,const AstRtcTanGrid &wcs,const mapmaking::For
     auto plane=[&](const char *name,int bitpix,int datatype,const void *data,const char *unit) {
         long axes[2]{static_cast<long>(wcs.columns),static_cast<long>(wcs.rows)};
         fits_create_img(f,bitpix,2,axes,&status);
+        if(point_extinction_omitted)
+            fits_update_key_str(f,"EXTCORR","OMITTED","POINT astrometry only. Attenuated amplitudes.",&status);
         if(*name)fits_update_key_str(f,"EXTNAME",name,nullptr,&status);
         fits_update_key_str(f,"CTYPE1",science?"RA---TAN":"AZOFFSET",nullptr,&status);fits_update_key_str(f,"CTYPE2",science?"DEC--TAN":"ELOFFSET",nullptr,&status);
         fits_update_key_str(f,"CUNIT1",science?"deg":"arcsec",nullptr,&status);fits_update_key_str(f,"CUNIT2",science?"deg":"arcsec",nullptr,&status);

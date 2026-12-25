@@ -2494,6 +2494,61 @@ TEST(cal_pipeline, single_reading_cannot_be_bound_to_a_shortened_or_extended_obs
     EXPECT_THROW(f.evidence(),std::invalid_argument);
   }
 }
+TEST(point_atmosphere, whole_observation_domain_and_boundaries) {
+  using P=PointAtmosphere;
+  EXPECT_EQ(point_atmosphere_trial(.25,25,80,false),P::standard);
+  EXPECT_EQ(point_atmosphere_trial(.251,65,66,false),P::outside_domain);
+  EXPECT_EQ(point_atmosphere_trial(.037,17,18,false),P::outside_domain);
+  EXPECT_EQ(point_atmosphere_trial(.037,24,26,false),P::standard);
+  EXPECT_EQ(point_atmosphere_trial(.037,31,32,true),P::forced_control);
+  EXPECT_THROW(point_atmosphere_trial(.251,31,32,true),std::invalid_argument);
+  EXPECT_THROW(point_atmosphere_trial(NAN,31,32,false),std::invalid_argument);
+  EXPECT_THROW(point_atmosphere_trial(-.01,31,32,false),std::invalid_argument);
+  EXPECT_THROW(point_atmosphere_multiplier(P::outside_domain,.05,31.,1.2),std::logic_error);
+}
+TEST(point_atmosphere, unsupported_weather_preserves_signed_factors_and_exclusions) {
+  CalFixture f(true);
+  f.wvr=CalWvrEvidence::learn(f.trial.parent->scope(),"controlled-constant-motion","controlled-ALIGN-Unix",
+      {{"a",999,.251,true,999,1100},{"b",1100,.251,true,999,1100}});
+  f.factors[2].uniquely_matched=false;
+  auto val=f.terminal->val_snapshot_handle();
+  auto strict=CalAppliedSignal::apply(f.plan(),f.source(),val);
+  EXPECT_EQ(strict->available_count(),0);
+  auto p=CalPlan::consider(f.evidence(),val,1,PointAtmosphere::outside_domain);
+  auto y=CalAppliedSignal::apply(p,f.source(),val);
+  for(int d=0;d<2;++d) {
+    ASSERT_TRUE(y->value(d,300));
+    ASSERT_TRUE(f.source().conditioned_x(d,300));
+    EXPECT_DOUBLE_EQ(*y->value(d,300),(d==0?2.:-2.) * *f.source().conditioned_x(d,300));
+  }
+  EXPECT_FALSE(y->value(2,300));
+  EXPECT_NE(y->causes(2,300)&cal_invalid_factor,0);
+  EXPECT_NE(y->causes(0,250)&cal_direct_replacement_or_exclusion,0);
+  EXPECT_FALSE(y->value(0,250));
+  CalFixture low;
+  low.telescope["TelElAct"].setConstant(17.*std::numbers::pi/180.);
+  low.ast=low.pointing(low.terminal->grid_handle(),low.telescope);
+  auto lv=low.terminal->val_snapshot_handle();
+  EXPECT_EQ(CalAppliedSignal::apply(low.plan(),low.source(),lv)->available_count(),0);
+  auto lp=CalPlan::consider(low.evidence(),lv,1,PointAtmosphere::outside_domain);
+  auto ly=CalAppliedSignal::apply(lp,low.source(),lv);
+  ASSERT_TRUE(ly->value(1,300));
+  ASSERT_TRUE(low.source().conditioned_x(1,300));
+  EXPECT_DOUBLE_EQ(*ly->value(1,300),-2.* *low.source().conditioned_x(1,300));
+}
+TEST(point_atmosphere, missing_opacity_or_geometry_stays_unavailable) {
+  CalFixture f;
+  f.geometry[0].x_t_arcsec=NAN;
+  f.ast=f.pointing(f.terminal->grid_handle(),f.telescope);
+  auto val=f.terminal->val_snapshot_handle();
+  auto p=CalPlan::consider(f.evidence(),val,1,PointAtmosphere::forced_control);
+  auto y=CalAppliedSignal::apply(p,f.source(),val);
+  EXPECT_NE(y->causes(0,300)&cal_pointing_unavailable,0);
+  EXPECT_TRUE(y->value(1,300));
+  f.wvr=CalWvrEvidence::learn(f.trial.parent->scope(),"controlled-constant-motion","controlled-ALIGN-Unix",{});
+  p=CalPlan::consider(f.evidence(),val,1,PointAtmosphere::outside_domain);
+  EXPECT_EQ(CalAppliedSignal::apply(p,f.source(),val)->available_count(),0);
+}
 TEST(cal_pipeline, unsupported_samples_do_not_erase_supported_neighbors_or_collapse_native_time) {
   CalFixture f;
   f.wvr=CalWvrEvidence::learn(f.trial.parent->scope(),"controlled-constant-motion","controlled-ALIGN-Unix",

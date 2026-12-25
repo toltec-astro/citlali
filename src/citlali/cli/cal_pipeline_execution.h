@@ -14,6 +14,7 @@ struct CalObservationInput {
     std::optional<citlali::cli::detail::CalSkyCenter> sky_center;
     std::string offset_identity;
     citlali::cli::detail::CalOpacityHeader opacity;
+    PointAtmosphere atmosphere = PointAtmosphere::standard;
 };
 CalObservationInput prepare_cal_observation(const YAML::Node &cfg,const NativeObservationScope &scope,bool source_offset_altaz=false,
     const Eigen::VectorXd *common_offset_support=nullptr,const YAML::Node *saved_cal=nullptr) {
@@ -163,7 +164,7 @@ ConnectedCal execute_connected_cal(const CalRtcSource &source,const YAML::Node &
     auto evidence=CalEvidence::learn(source,ast,wvr,CalAtmosphereSurface::frozen(),apt_identity,std::move(factors));
     performance.mark("CAL_learn_complete");
     const auto learned=std::chrono::steady_clock::now();
-    auto plan=CalPlan::consider(evidence,source.val_snapshot_handle(),1);
+    auto plan=CalPlan::consider(evidence,source.val_snapshot_handle(),1,observation.atmosphere);
     performance.mark("CAL_plan_complete");
     performance.array("CAL_plan_entries",source.rtc_terminal_handle()->finalization().scheduled_slots,sizeof(CalPlan::Entry),grid->detectors().size());
     const auto considered=std::chrono::steady_clock::now();
@@ -181,7 +182,14 @@ ConnectedCal execute_connected_cal(const CalRtcSource &source,const YAML::Node &
     record["reference_frequency_GHz"]=std::vector<int>{272,214,150};record["reference_alpha"]=0;record["X_ref"]=0;
     record["selected_child_APT"]=apt_identity;record["factor_application"]="selected-child-flxscale-once;no-parent-or-embodied-rescale-reapplication";
     record["application_counts_on_available_samples"]["selected_flxscale"]=1;
-    record["application_counts_on_available_samples"]["target_atmosphere"]=1;
+    const bool omitted=plan->atmosphere_policy()!=PointAtmosphere::standard;
+    record["application_counts_on_available_samples"]["target_atmosphere"]=omitted ? 0 : 1;
+    if(omitted) {
+        record["point_extinction_omitted"]=true;
+        record["point_use"]="astrometry-only";
+        record["point_atmosphere_reason"]=plan->atmosphere_policy()==PointAtmosphere::outside_domain ?
+            "outside-domain" : "forced-control";
+    }
     record["application_counts_on_available_samples"]["target_unit_identity"]=1;
     record["application_counts_on_available_samples"]["parent_factors_or_embodied_rescales"]=0;
     record["atmosphere_operator"]=std::string(CalAtmosphereSurface::operator_id);

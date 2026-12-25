@@ -13,6 +13,7 @@
 #include <iostream>
 #include <locale>
 #include <map>
+#include <numbers>
 #include <netcdf.h>
 #include <regex>
 #include <set>
@@ -119,6 +120,25 @@ public:
     nc_ok(status, name);
     return true;
   }
+  pipeline::PointAtmosphere atmosphere(bool force) const {
+    const auto tau = scalar("Header.Radiometer.Tau");
+    const std::string prefix = "Data.TelescopeBackend.";
+    auto dims = shape(prefix + "TelTime");
+    need(dims.size() == 1 && dims[0] > 0, "invalid telescope length");
+    auto series = [&](const std::string &key) {
+      need(shape(prefix + key) == dims, "wrong telescope series length");
+      std::vector<double> v(dims[0]);
+      nc_ok(nc_get_var_double(id, variable(prefix + key), v.data()), key);
+      return v;
+    };
+    auto el = series("TelElAct"), cor = series("TelElCor");
+    for (size_t i = 0; i < el.size(); ++i) {
+      el[i] = (el[i] - cor[i]) * 180. / std::numbers::pi;
+      need(std::isfinite(el[i]), "invalid corrected elevation");
+    }
+    const auto [lo, hi] = std::minmax_element(el.begin(), el.end());
+    return pipeline::point_atmosphere_trial(tau, *lo, *hi, force);
+  }
   std::vector<double> times() const {
     const std::string key = "Data.TelescopeBackend.TelTime";
     auto size = shape(key);
@@ -211,6 +231,8 @@ point::TableMetadata metadata(int obs, const path &tel,
 }
 
 struct Setup {
+  pipeline::PointAtmosphere atmosphere = pipeline::PointAtmosphere::standard;
+  std::string trial;
   int obs{}, budget{};
   unsigned workers{};
   path output, tel, manifest, reports;
@@ -289,6 +311,14 @@ Setup resolve(const YAML::Node &config) {
   need(s.manifest.is_absolute() && fs::is_regular_file(s.manifest),
        "missing resolved matched APT");
   s.meta = metadata(s.obs, s.tel, acquisition["cal_items"]);
+  if (spec["point_atmosphere_trial"]) {
+    s.trial = spec["point_atmosphere_trial"].as<std::string>();
+    need(s.trial == "auto" || s.trial == "force-control", "unknown atmosphere trial");
+    s.atmosphere = File(s.tel).atmosphere(s.trial == "force-control");
+    if (s.atmosphere != pipeline::PointAtmosphere::standard)
+      std::cerr << "POINT astrometry only. Extinction omitted for " << s.trial
+                << ". Amplitudes are attenuated and ineligible for calibration.\n";
+  }
   return s;
 }
 
@@ -428,7 +458,7 @@ point::LoopResult reduce(const Setup &s, const path &work, const object &cfg,
                                {"unexpected_error_lines", array{}}});
   };
   auto sha = sha256_file(work / "inputs/observation.json");
-  return execute(work, s.workers, sha, [&](const Apply &apply) {
+  auto apply_maps = [&](const Apply &apply) {
     record("cal", elapsed(mark));
     const auto root = work / "upstream/products";
     const auto upstream = load(root / "observation-receipt.yaml");
@@ -439,6 +469,9 @@ point::LoopResult reduce(const Setup &s, const path &work, const object &cfg,
     auto expected = s.raw.begin();
     for (auto row : upstream["networks"]) {
       int nw = expected++->first;
+      need(row["point_extinction_omitted"].as<bool>(false) ==
+               (s.atmosphere != pipeline::PointAtmosphere::standard),
+           "inconsistent network atmosphere decision");
       auto handoff = row["point_handoff"];
       auto input =
           work / "inputs" / ("network" + std::to_string(nw) + "-input.json");
@@ -485,7 +518,9 @@ point::LoopResult reduce(const Setup &s, const path &work, const object &cfg,
     };
     return drive(work, "obs:" + std::to_string(s.obs) + "_0_2", s.budget,
                  s.workers, pass);
-  });
+  };
+  return execute(work, s.workers, sha, apply_maps,
+                 s.trial.empty() ? std::nullopt : std::optional{s.atmosphere});
 }
 
 json::value json_tree(const YAML::Node &v) {
@@ -758,7 +793,8 @@ object publish(const Setup &s, const path &work,
         "not map precision or significance";
     reports.emplace_back(std::move(product));
   }
-  auto table = point::pointing_table(s.obs, s.meta, products);
+  const bool omitted = s.atmosphere != pipeline::PointAtmosphere::standard;
+  auto table = point::pointing_table(s.obs, s.meta, products, omitted);
   if (!table.filename.empty())
     write_text(raw / table.filename, table.ecsv);
   write_text(raw / "point-table.json", table.decision_json);
@@ -786,6 +822,7 @@ object publish(const Setup &s, const path &work,
         {"calibration_eligible", false}});
   for (size_t i = 0; i < reports.size(); ++i) {
     auto &r = reports[i];
+    if (omitted) r["extinction_applied"] = false;
     r["assessment"] =
         object{{"file", "point-assessment.json"},
                {"schema", "citlali-configured-point-assessment-v1"},
@@ -973,6 +1010,10 @@ int run(const fs::path &config, const fs::path &profiles) {
       {"detector_health", binding(dest / "detector-health.json")},
       {"detector_drops", binding(dest / "detector-drops.json")},
       {"pointing_table", decision}};
+  if (!s.trial.empty()) {
+    record["point_atmosphere_trial"] = s.trial;
+    record["extinction_applied"] = s.atmosphere == pipeline::PointAtmosphere::standard;
+  }
   save(dest / "RUN.json.tmp", record);
   fs::rename(dest / "RUN.json.tmp", dest / "RUN.json");
   std::cout << "Native POINT complete M" << result.last
