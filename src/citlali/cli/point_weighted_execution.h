@@ -44,6 +44,7 @@ std::shared_ptr<const PointOpticalPlan> point_restore_health(const YAML::Node &r
         record["min_relative_response"].as<double>()==threshold,"POINT frozen health method/threshold differs");
     PointOpticalRequest request;request.min_relative_response=threshold;
     request.a2000_cross_band_advisory=record["a2000_cross_band_advisory"].as<bool>(false);
+    request.a1400_cross_band_advisory=record["a1400_cross_band_advisory"].as<bool>(false);
     require(record["bin_seconds"].as<double>()==request.bin_seconds && record["confidence_level"].as<double>()==request.confidence_level &&
         record["bootstrap_samples"].as<std::size_t>()==request.bootstrap_samples,"POINT frozen uncertainty method differs");
     std::vector<PointOpticalNetworkEvidence> evidence;
@@ -471,6 +472,9 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
     const fs::path config_path=request["effective_config"]["path"].as<std::string>();
     const auto [config_sha,config]=ledger.read_yaml(config_path,request["effective_config"]["sha256"].as<std::string>());
     const auto cfg=config["successor"];
+    const auto arm=cfg["point_a1400_trial"].as<std::string>("");
+    require(arm.empty() || (observation && !science && trial=="combined" &&
+                (arm=="short-rank" || arm=="peer")), "Invalid POINT a1400 trial context");
     const auto schema=cfg["schema"].as<std::string>();
     const bool bracket=science && schema==citlali::cli::detail::bracket_schema;
     require(!bracket || (!cfg["feedback"]["enabled"].as<bool>() && cfg["map"]["target_grid"]),
@@ -518,6 +522,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         PointOpticalExecutionReport health_execution;
         PointOpticalRequest health_request;health_request.min_relative_response=threshold;
         health_request.a2000_cross_band_advisory=!trial.empty();
+        health_request.a1400_cross_band_advisory=arm=="peer";
         citlali::cli::detail::PointPhaseClock part;
         const auto finish_part=[&](const char *name) {
             auto row=performance["health_timing"][name];
@@ -580,7 +585,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         health_sha=saved.first;health=point_restore_health(saved.second,threshold);
     }
     require(health && health->evidence_handle()->networks().size()==networks.size(),"POINT health network cohort differs");
-    require(health->evidence_handle()->request().a2000_cross_band_advisory==!trial.empty(),
+    require(health->evidence_handle()->request().a1400_cross_band_advisory==(arm=="peer") &&
+            health->evidence_handle()->request().a2000_cross_band_advisory==!trial.empty(),
             "POINT frozen optical policy differs from map request");
     const int cycle=request["cycle_index"].as<int>();require(cycle>=0 && (cycle==0 || (cfg["feedback"]["enabled"].as<bool>() && cycle<=cfg["feedback"]["max_iters"].as<int>())),"POINT cycle outside configured budget");
     require((cycle==0 && (!request["models"] || request["models"].size()==0)) || (cycle>0 && request["models"].size()==3),"POINT feedback model set differs");
@@ -659,6 +665,7 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
         }
         const bool local_support=window_support && !science;
         const bool point_overlap=local_support && !comparison && !injected && map_network<0;
+        const bool short_rank=point_overlap && arm=="short-rank" && array==1;
         const bool partial=citlali::cli::detail::PointPartialWindowScope{
             window_support,science,weighted_arrays[array],comparison,injected.has_value(),map_network
         }.enabled();
@@ -682,6 +689,12 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             require(input["observation"].as<std::string>()==networks.front().saved.observation_identity,
                     "Window audit observation differs");
             if (input["array"].as<std::string>()==weighted_arrays[array]) audit=input;
+        }
+        if (short_rank && cfg["point_window_probe"]) {
+            audit=YAML::Clone(cfg["point_window_probe"]);
+            require(audit["observation"].as<std::string>()==networks.front().saved.observation_identity &&
+                    audit["array"].as<std::string>()=="a1400","POINT window probe scope differs");
+            audit["directory"]=output.parent_path().string();
         }
         const bool observe=audit.IsMap();
         const auto aperture=observe ? audit["center_arcsec"].as<std::vector<double>>() : std::vector<double>{};
@@ -857,7 +870,11 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     evidence["ordered_domain_sha256"]=domain.finish();
                 }
                 auto record_coverage=[&]() {
-                    if (!result.overlap_losses.empty()) {
+                    const bool rank_stop=short_rank && noise.fit.stopping_reason=="requested-basis-rank-unavailable";
+                    if (rank_stop)
+                        evidence["centered_support"]=citlali::cli::detail::point_centered_support(
+                            noise.prepared.eligible,noise.fit_columns,s.channels);
+                    if (rank_stop || !result.overlap_losses.empty()) {
                         evidence["weighted_channels"]=std::count_if(noise.detectors.begin(),noise.detectors.end(),
                             [](const auto &d){return d.map_coefficient.has_value();});
                         evidence["mapped_channels"]=std::count(contributed.begin(),contributed.end(),true);
@@ -885,7 +902,21 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
                     if(p) {
                         const auto slot=segment.slots[t];
                         if(local_support && bins[t]>=0) ++mapped[bins[t]];
-                        if(watch && inside(t) && core(t,d)) {++mapped_core; core_weight+=members.back().coefficient;}
+                        if(watch && inside(t)) {
+                            if(core(t,d)) {++mapped_core; core_weight+=members.back().coefficient;}
+                            // Rescore only this short diagnostic window at the fitted
+                            // position after publication. Never feed it to the fit.
+                            const double x=3600*n.coordinates(slot,2*d), y=3600*n.coordinates(slot,2*d+1);
+                            if(short_rank && std::hypot(x,y)<=50.) {
+                                YAML::Node sample;
+                                sample.push_back(n.native_first+n.native_stride*slot);
+                                sample.push_back(signal.times_unix_sec.at(slot));
+                                sample.push_back(s.channels[d]);
+                                sample.push_back(x); sample.push_back(y);
+                                sample.push_back(members.back().coefficient);
+                                evidence["source_coverage"]["mapped_within_50_arcsec"].push_back(sample);
+                            }
+                        }
                         if(comparison || injected)mapped_support(t,d)=1;
                         for(std::size_t k=0;k<reference_models.size();++k) {
                             const auto projected=reference_models[k].at(3600*n.coordinates(slot,2*d),3600*n.coordinates(slot,2*d+1));
@@ -934,7 +965,8 @@ int execute_weighted_point(const fs::path &input,const fs::path &output,unsigned
             }
             auto report=citlali::cli::detail::point_band_support(rosters,plan["segments"]);
             if (point_overlap) report["overlap_policy"]=std::string(point_overlap_policy);
-            if(local_support) citlali::cli::detail::apply_point_local_disposition(report,point_overlap);
+            if(local_support) citlali::cli::detail::apply_point_local_disposition(report,point_overlap,short_rank);
+            if(short_rank) report["rank_shortage_trial"]="identical-centered-support-v1";
             if (partial) {
                 require(ranges.size()==jobs.size(),"POINT segment count differs");
                 report["partial_window_policy"]=citlali::cli::detail::point_partial_window_policy;

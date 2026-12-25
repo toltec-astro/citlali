@@ -233,6 +233,7 @@ point::TableMetadata metadata(int obs, const path &tel,
 struct Setup {
   pipeline::PointAtmosphere atmosphere = pipeline::PointAtmosphere::standard;
   std::string trial;
+  std::string a1400_trial;
   int obs{}, budget{};
   unsigned workers{};
   path output, tel, manifest, reports;
@@ -311,6 +312,11 @@ Setup resolve(const YAML::Node &config) {
   need(s.manifest.is_absolute() && fs::is_regular_file(s.manifest),
        "missing resolved matched APT");
   s.meta = metadata(s.obs, s.tel, acquisition["cal_items"]);
+  if (spec["point_a1400_trial"]) {
+    s.a1400_trial = spec["point_a1400_trial"].as<std::string>();
+    need(s.a1400_trial == "short-rank" || s.a1400_trial == "peer",
+         "Select exactly one POINT a1400 trial");
+  }
   if (spec["point_atmosphere_trial"]) {
     s.trial = spec["point_atmosphere_trial"].as<std::string>();
     need(s.trial == "auto" || s.trial == "force-control", "unknown atmosphere trial");
@@ -924,7 +930,7 @@ void configure(const Setup &s) {
          "cannot select native POINT recipe");
   };
   set("POINT_A2000_TRIAL", "combined");
-  set("POINT_CROSS_BAND_AUDIT", "0");
+  set("POINT_CROSS_BAND_AUDIT", s.a1400_trial == "peer" ? "1" : "0");
   set("CITLALI_POINT_REENTRY", "paired-v1");
   std::string source = s.meta.source;
   std::transform(source.begin(), source.end(), source.begin(),
@@ -1010,6 +1016,8 @@ int run(const fs::path &config, const fs::path &profiles) {
       {"detector_health", binding(dest / "detector-health.json")},
       {"detector_drops", binding(dest / "detector-drops.json")},
       {"pointing_table", decision}};
+  if (!s.a1400_trial.empty())
+    record["point_a1400_trial"] = s.a1400_trial;
   if (!s.trial.empty()) {
     record["point_atmosphere_trial"] = s.trial;
     record["extinction_applied"] = s.atmosphere == pipeline::PointAtmosphere::standard;

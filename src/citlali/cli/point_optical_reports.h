@@ -25,6 +25,8 @@ inline YAML::Node point_health_header(const pipeline::PointOpticalPlan &plan, co
     record["min_relative_response"]=plan.min_relative_response();
     if(plan.evidence_handle()->request().a2000_cross_band_advisory)
         record["a2000_cross_band_advisory"]=true;
+    if(plan.evidence_handle()->request().a1400_cross_band_advisory)
+        record["a1400_cross_band_advisory"]=true;
     return record;
 }
 
@@ -60,6 +62,7 @@ inline YAML::Node point_decision_record(const pipeline::PointOpticalPlan &plan) 
     YAML::Node report;
     for(const auto *key:{"schema","method","min_relative_response","bootstrap_seed_policy","bootstrap_seed_identity","uncertainty_limitations"})
         report[key]=header[key];
+    if (header["a1400_cross_band_advisory"]) report["a1400_cross_band_advisory"]=true;
     const auto &networks=plan.evidence_handle()->networks();
     for(std::size_t i=0;i<networks.size();++i) {
         const auto &network=networks[i];

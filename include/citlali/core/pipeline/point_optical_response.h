@@ -33,6 +33,12 @@ struct PointOpticalRequest {
     double confidence_level = 0.99;
     std::size_t bootstrap_samples = 2000;
     bool a2000_cross_band_advisory = false;
+    bool a1400_cross_band_advisory = false;
+
+    bool requires_cross_band(int band, std::size_t peers) const {
+        return peers == 1 && !(band == 2 && a2000_cross_band_advisory)
+                          && !(band == 1 && a1400_cross_band_advisory);
+    }
 };
 
 struct PointOpticalInterval {

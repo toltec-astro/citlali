@@ -6,6 +6,7 @@
 #include "../src/citlali/cli/point_cal_handoff.h"
 #include "../src/citlali/cli/point_rtc_options.h"
 #include <citlali/core/pipeline/rtc_point_reentry.h>
+#include <citlali/core/pipeline/timestream_ptc_numerics.h>
 #include "../src/citlali/cli/map_file_ledger.h"
 #include <chrono>
 #include <cstdlib>
@@ -567,7 +568,7 @@ YAML::Node window_fixture(bool exhaustion) {
 }
 
 namespace {
-YAML::Node mixed_fixture(unsigned lost=0) {
+YAML::Node mixed_fixture(unsigned lost=0, bool rank_stop=false) {
     using namespace citlali::cli::detail;
     auto original=window_fixture(true);
     auto segments=original["segments"];
@@ -587,11 +588,58 @@ YAML::Node mixed_fixture(unsigned lost=0) {
    cleaning_coefficient: ~, map_coefficient: ~, conflicting_peers: 2, zero_overlap_peers: 1}
 )");
     PointBandSupportNetwork failed{8,{1,2,90,308},{106},"rtc8",{{1,{12,16}}},100.,.004};
+    if (rank_stop) {
+        failed.entered={1,2,3,4,90,308};
+        support["entered_channels"]=failed.entered;
+        bad["stopping_reason"]="requested-basis-rank-unavailable";
+        bad["iterations"]=0;
+        bad["mapped_channels"]=0;
+        bad["weighted_channels"]=0;
+        auto rows=support["unclassified_failures"];
+        rows.push_back(YAML::Clone(rows[0]));
+        rows.push_back(YAML::Clone(rows[0]));
+        for (int i=0;i<4;++i) {
+            rows[i]["channel"]=i+1;
+            rows[i]["eligible_samples"]=4;
+            rows[i]["fit_stopping_reason"]="requested-basis-rank-unavailable";
+        }
+        citlali::pipeline::PtcMask mask=citlali::pipeline::PtcMask::Zero(20,4);
+        mask.topRows(4).setOnes();
+        bad["centered_support"]=point_centered_support(mask,{0,1,2,3},{1,2,3,4});
+    }
     PointBandSupportNetwork good{9,{},{},"rtc9",failed.scans,100.,.004};
     for(unsigned i=0;i<100;++i) (i<lost ? good.inherited : good.entered).push_back(int(i));
     segments[1]["window_support"]["entered_channels"]=good.entered;
     return point_band_support({failed,good},segments);
 }
+}
+
+TEST(PointMixedWindow, CenteredShortageRequiresIdenticalMasksAndSurvivorSupport) {
+    using namespace citlali::cli::detail;
+    auto r=mixed_fixture(33,true);
+    EXPECT_FALSE(point_local_zero(r["segments"][0],true));
+    apply_point_local_disposition(r,true,true);
+    ASSERT_EQ(r["status"].as<std::string>(),"pass");
+    EXPECT_EQ(r["windows"][0]["remaining_excluded"].as<int>(),33);
+    auto high=mixed_fixture(34,true);
+    apply_point_local_disposition(high,true,true);
+    EXPECT_NE(high["status"].as<std::string>(),"pass");
+    for (int i=0;i<7;++i) {
+        auto bad=mixed_fixture(0,true);
+        auto s=bad["segments"][0];
+        citlali::pipeline::PtcMask m=citlali::pipeline::PtcMask::Zero(20,4);
+        m.topRows(4).setOnes();
+        switch (i) {
+        case 0: m(0,1)=0; m(4,1)=1; s["centered_support"]=point_centered_support(m,{0,1,2,3},{1,2,3,4}); break;
+        case 1: s["mapped_channels"]=1; break;
+        case 2: s["weighted_channels"]=1; break;
+        case 3: s["centered_support"]["channels"][0]=42; break;
+        case 4: s["iterations"]=1; break;
+        case 5: s.remove("centered_support"); break;
+        case 6: s["centered_support"]["first_column_rows"].push_back(4); break;
+        }
+        EXPECT_FALSE(point_local_zero(s,true,true)) << i;
+    }
 }
 
 TEST(PointMixedWindow, KeepsGuardOnSurvivingRosterAndCountsWholeNetworkOnce) {

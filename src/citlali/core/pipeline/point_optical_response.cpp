@@ -350,8 +350,8 @@ std::shared_ptr<const PointOpticalEvidence> PointOpticalEvidence::learn(
         if(!shared.available||shared.lower<=0){f.reference_available=false;f.reference_reason="shared_network_coupling_unavailable";return;}
         f.reference_reason="heldout_network_reference_available";
         // With just one other readout network, two panels are not independent
-        // electronics. Require positive block-resampled cross-array coupling.
-        f.cross_array_required=refs.size()==1 && !(request.a2000_cross_band_advisory && f.array==2);
+        // electronics. Always measure cross-array coupling, even when advisory.
+        f.cross_array_required=request.requires_cross_band(f.array,refs.size());
         if(refs.size()==1) {
             bool any=false,all=true;
             for(int a=0;a<3;++a)if(a!=f.array) {
@@ -414,11 +414,12 @@ std::shared_ptr<const PointOpticalEvidence> PointOpticalEvidence::restore_verifi
     validate_request(request);if(networks.empty())throw std::invalid_argument("restored optical evidence has no networks");
     std::set<int> ids;std::set<std::string> detectors;
     for(const auto &n:networks) {
+        const bool required=request.requires_cross_band(n.array,n.reference_networks.size());
         if(n.observation_identity.empty()||n.observation_identity!=networks.front().observation_identity||n.cal_identity.empty()||
            n.source_mask_identity.empty()||n.array<0||n.array>2||n.network<0||!ids.insert(n.network).second||
            n.detector_ids.empty()||n.detector_ids.size()!=n.detectors.size()||n.reference_reason.empty()||
            (n.reference_available&&(!(n.response_normalization>0)||!std::isfinite(n.response_normalization)||n.reference_networks.empty()||
-               n.cross_array_required!=(n.reference_networks.size()==1 && !(request.a2000_cross_band_advisory && n.array==2)))))
+               n.cross_array_required!=required)))
             throw std::invalid_argument("restored optical network scope or reference is inconsistent");
         std::set<int> refs;for(int p:n.reference_networks)if(p==n.network||!refs.insert(p).second)
             throw std::invalid_argument("restored optical reference includes own or duplicated network");
